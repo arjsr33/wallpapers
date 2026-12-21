@@ -4,12 +4,15 @@ using System.Text.Json;
 
 public sealed record DailySettings(
     bool Enabled, string Folder, string Quality, DateOnly Since, int? DeleteAfterDays = null,
-    bool SetDesktop = false, int? RotationMinutes = null)
+    bool SetDesktop = false, int? RotationMinutes = null,
+    RotationSource Source = RotationSource.Today, int CustomDays = 14,
+    RotationOrder Order = RotationOrder.Newest)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Valid => Path.IsPathFullyQualified(Folder) && WallpaperSize.IsSupported(Quality) &&
         Since != default && DeleteAfterDays is null or (>= 1 and <= 3650) &&
-        RotationMinutes is null or (>= 1 and <= 1440);
+        RotationMinutes is null or (>= 1 and <= 1440) &&
+        Enum.IsDefined(Source) && Enum.IsDefined(Order) && CustomDays is >= 1 and <= 3650;
 }
 
 public static class StateFiles

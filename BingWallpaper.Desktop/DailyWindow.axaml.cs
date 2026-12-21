@@ -8,6 +8,7 @@ public partial class DailyWindow : Window
     private readonly DailySettings? previous = DailyService.Load();
     private readonly DailySettings current;
     private DailySettings draft;
+    private readonly Avalonia.Threading.DispatcherTimer memoryTimer = new() { Interval = TimeSpan.FromSeconds(2) };
 
     public DailyWindow() : this(new DownloadOptions().OutputDirectory, "4k") { }
 
@@ -22,13 +23,40 @@ public partial class DailyWindow : Window
         Policy.SelectedIndex = draft.DeleteAfterDays.HasValue ? 1 : 0;
         Days.Value = draft.DeleteAfterDays ?? 30;
         SetDesktop.IsChecked = draft.SetDesktop;
-        RotateToday.IsChecked = draft.RotationMinutes.HasValue;
+        Rotate.IsChecked = draft.RotationMinutes.HasValue;
         Minutes.Value = draft.RotationMinutes ?? 60;
+        PhotoSource.SelectedIndex = (int)draft.Source;
+        PhotoOrder.SelectedIndex = (int)draft.Order;
+        Lookback.Value = draft.CustomDays;
+        PhotoSource.SelectionChanged += (_, _) => Update();
+        memoryTimer.Tick += (_, _) => RefreshMemory();
+        Tabs.SelectionChanged += (_, _) =>
+        {
+            if (Tabs.SelectedIndex == 2)
+            {
+                RefreshMemory();
+                memoryTimer.Start();
+            }
+            else memoryTimer.Stop();
+        };
+        Closed += (_, _) => memoryTimer.Stop();
         SetDesktop.IsCheckedChanged += (_, _) => Update();
-        RotateToday.IsCheckedChanged += (_, _) => Update();
+        Rotate.IsCheckedChanged += (_, _) => Update();
         EnabledSwitch.IsCheckedChanged += (_, _) => Update();
         Policy.SelectionChanged += (_, _) => Update();
         Update();
+    }
+
+    private void RefreshMemory()
+    {
+        var app = MemoryUsage.App();
+        var helper = MemoryUsage.Helper();
+        AppCurrent.Text = MemoryUsage.Format(app.Current);
+        AppPeak.Text = MemoryUsage.Format(app.Peak);
+        HelperCurrent.Text = helper != null ? MemoryUsage.Format(helper.Current)
+            : DailyService.Load() == null ? "Off" : "Unavailable";
+        HelperPeak.Text = helper == null ? "—" : MemoryUsage.Format(helper.Peak);
+        TotalRam.Text = MemoryUsage.Format(app.Current + (helper?.Current ?? 0));
     }
 
     private void UseCurrentClick(object? sender, RoutedEventArgs e)
@@ -43,12 +71,19 @@ public partial class DailyWindow : Window
         var delete = Policy.SelectedIndex == 1;
         Retention.IsEnabled = DesktopOptions.IsEnabled = enabled;
         var setDesktop = SetDesktop.IsChecked == true;
-        var rotate = setDesktop && RotateToday.IsChecked == true;
-        RotateToday.IsEnabled = setDesktop;
-        Minutes.IsEnabled = rotate;
+        var rotate = setDesktop && Rotate.IsChecked == true;
+        Rotate.IsEnabled = setDesktop;
+        EnableHint.IsVisible = !enabled;
+        Minutes.IsEnabled = PlaylistOptions.IsEnabled = rotate;
+        var source = (RotationSource)PhotoSource.SelectedIndex;
+        CustomRange.IsVisible = source == RotationSource.Custom;
+        RotationFolder.Text = draft.Folder;
+        ToolTip.SetTip(RotationFolder, draft.Folder);
         DesktopHint.Text = !setDesktop ? "Save photos without changing your desktop."
-            : rotate ? "Only today’s photos rotate. If there’s just one, it stays on screen."
-            : "Use the first available photo each day and keep it until the next day.";
+            : !rotate ? "Use the first available Bing photo each day."
+            : source == RotationSource.Today ? "Rotate today’s Bing photos at the selected size. A single photo stays on screen."
+            : source == RotationSource.Folder ? "Show all supported images here, including personal photos. Subfolders are excluded. Rotation never deletes files."
+            : "The range includes today. Photos in this folder use the date in their filename or their last modified date. Personal photos may appear.";
         UseCurrent.IsVisible = draft.Folder != current.Folder || draft.Quality != current.Quality;
         Destination.Text = draft.Folder;
         ToolTip.SetTip(Destination, draft.Folder);
@@ -82,13 +117,25 @@ public partial class DailyWindow : Window
                 }
                 var setDesktop = SetDesktop.IsChecked == true;
                 int? minutes = null;
-                if (setDesktop && RotateToday.IsChecked == true)
+                if (setDesktop && Rotate.IsChecked == true)
                 {
                     if (Minutes.Value is not (>= 1 and <= 1440) || Minutes.Value != decimal.Truncate(Minutes.Value.Value))
                         throw new ArgumentException("Choose a whole number of minutes from 1 to 1440.");
                     minutes = (int)Minutes.Value.Value;
                 }
-                plan = draft with { DeleteAfterDays = days, SetDesktop = setDesktop, RotationMinutes = minutes };
+                var source = (RotationSource)PhotoSource.SelectedIndex;
+                int customDays = draft.CustomDays;
+                if (minutes != null && source == RotationSource.Custom)
+                {
+                    if (Lookback.Value is not (>= 1 and <= 3650) || Lookback.Value != decimal.Truncate(Lookback.Value.Value))
+                        throw new ArgumentException("Choose a whole number of days from 1 to 3650.");
+                    customDays = (int)Lookback.Value.Value;
+                }
+                plan = draft with
+                {
+                    DeleteAfterDays = days, SetDesktop = setDesktop, RotationMinutes = minutes,
+                    Source = source, CustomDays = customDays, Order = (RotationOrder)PhotoOrder.SelectedIndex
+                };
             }
             DailyService.Apply(plan);
             Close(true);

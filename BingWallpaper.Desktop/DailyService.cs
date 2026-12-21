@@ -105,6 +105,7 @@ internal static class DailyService
         {
             using var lease = new FileStream(Path.Combine(Root, "daily.lock"), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite, FileShare.None);
+            MemoryUsage.RegisterWorker();
             using var http = WallpaperCatalog.CreateHttpClient();
             var downloads = new DailyDownloads(http, Root);
             while (Load() is { } settings)

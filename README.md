@@ -9,11 +9,11 @@ These x64 desktop builds include the .NET runtime. All downloads are available o
 
 | System | Download | Get started |
 | --- | --- | --- |
-| Windows | [BingWallpapers.exe](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.3.0/BingWallpapers.exe) | Double-click the EXE. The build is unsigned, so Windows may show a publisher warning. |
-| Ubuntu and Debian | [Debian package](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.3.0/bing-wallpapers_1.3.0_amd64.deb) | Install the package and open **Bing Wallpapers** from Applications. |
-| Other Linux desktops | [Portable archive](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.3.0/BingWallpapers-linux-x64.tar.gz) | Extract the archive and run **BingWallpapers**. To add it to your application grid, run `bash install.sh` inside the extracted folder. |
+| Windows | [BingWallpapers.exe](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.4.0/BingWallpapers.exe) | Double-click the EXE. The build is unsigned, so Windows may show a publisher warning. |
+| Ubuntu and Debian | [Debian package](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.4.0/bing-wallpapers_1.4.0_amd64.deb) | Install the package and open **Bing Wallpapers** from Applications. |
+| Other Linux desktops | [Portable archive](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.4.0/BingWallpapers-linux-x64.tar.gz) | Extract the archive and run **BingWallpapers**. To add it to your application grid, run `bash install.sh` inside the extracted folder. |
 
-[SHA-256 checksums](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.3.0/SHA256SUMS) are available for all three files.
+[SHA-256 checksums](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.4.0/SHA256SUMS) are available for all three files.
 
 ![Bing Wallpapers showing a daily collection, photo previews and the download controls](docs/desktop.png)
 
@@ -35,22 +35,36 @@ Bing often publishes the same photograph in many markets with different captions
 
 ## Daily downloads
 
-**Off by default.** Browsing wallpapers does not register a startup item. To enable daily saving, choose **Save to** and the resolution in the main window, open **Daily**, switch it on, and save. Daily downloads use that folder and size for all regions. To update them later, change the main window settings and choose **Daily → Use main window settings**. A one-off download elsewhere leaves the daily folder alone.
+**Off by default.** Browsing wallpapers does not register a startup item. To enable daily saving, choose **Save to** and the resolution in the main window, open **Daily**, switch it on, and save. Daily downloads use that folder and size for all regions. To update them later, change the main window settings and choose **Daily → Downloads → Use main window settings**. A one-off download elsewhere leaves the daily folder alone.
 
 - The per-user helper checks immediately, at sign-in, at local midnight, and hourly while signed in. It can run with the window closed. Hourly checks pick up late regions and retry failures. It catches up within Bing’s recent feed, up to eight days including today, starting on the day you enabled it.
 - Each distinct photo is saved once per day and size as a JPEG. Desktop changes are off by default. **Daily** shows the last check and any errors.
-- **Keep forever** is the default. **Delete after** permanently removes only unchanged daily downloads in the configured folder after 1–3650 days from download. This includes earlier daily downloads in that folder. Manual downloads, pre-existing photos and edited files are excluded. There is no archive.
+- **Keep forever** is the default. **Downloads → Delete after** permanently removes only unchanged daily downloads in the configured folder after 1–3650 days from download. This includes earlier daily downloads in that folder. Manual downloads, pre-existing photos and edited files are excluded. There is no archive.
 - Switch **Daily** off and save to stop checks and automatic deletion, remove the login entry and keep existing photos. Turn it off before moving or uninstalling a portable copy. Enabling it uses the current executable path in the Windows user’s Run key or a Linux XDG autostart entry.
 
 ### Automatic desktop wallpaper
 
-1. Open **Daily** and enable **Daily downloads**. Turn on **Set desktop wallpaper daily** to apply the first available photo for today at the chosen size.
-2. To cycle through multiple photos, check **Rotate today’s photos every**, enter a whole number of minutes from 1 to 1,440, and save. Leave it unchecked for one background per day.
-3. Close the app if you like. While you’re signed in, the helper rotates the downloaded photos on your computer. Your interval is independent of the hourly checks for new photos.
+1. Open **Daily**, enable daily downloads and go to **Rotation**. Switch on **Set desktop wallpaper daily** for one Bing photo per day.
+2. To change photos during the day, select **Rotate photos every** and enter 1–1,440 minutes. Choose a collection and an order, then save.
+3. Close the window if you like. Rotation works while you’re signed in. It uses files on your computer, independently of the hourly checks for new Bing photos.
 
-Only photos for the current local date rotate. A single photo stays in place. New photos join as regions publish them. The helper remembers the last photo and change time across restarts. If there are no new photos at midnight, the desktop stays as it is until today’s first photo becomes available. Turning off automatic wallpaper changes leaves daily downloads running and keeps the current background.
+| Photos | What appears |
+| --- | --- |
+| Today’s Bing photos | The default. Only today’s daily Bing photos at the selected size. Late regional photos join as they arrive. |
+| Last 7 days | Today and the six previous days in the daily folder. |
+| Last 30 days | Today and the 29 previous days in the daily folder. |
+| Custom range | 1–3,650 days including today. |
+| Entire folder | All supported images directly inside the daily folder, regardless of date or size. |
 
-If upgrading from 1.2 with its helper running, turn **Daily** off and save before updating, or sign out and back in after upgrading to start the new helper.
+The folder options can show personal photos. Date ranges use the `yyyy-MM-dd_` filename prefix when present and the local last-modified date otherwise. They use existing files and do not download a backlog. The app skips hidden files, symbolic links and subfolders. It supports JPEG, PNG, WebP, BMP and GIF (first frame). Images requiring conversion are limited to 64 megapixels. Rotation never makes a personal photo eligible for deletion.
+
+Choose **Newest first**, **Oldest first** or **Shuffle**. For today’s Bing photos the first two use the order in which the app collected them or its reverse. A fixed shuffled collection cycles through each file before repeating. With just one photo the desktop stays put. The helper remembers your place across restarts.
+
+If you already have a helper running, turn **Daily** off before updating or sign out and back in after the update. Existing 1.3 settings default to today’s Bing photos.
+
+### RAM usage
+
+Open **Daily → RAM usage** even if daily downloads are off. The tab refreshes every two seconds and shows current and peak resident memory for this window’s process and the daily helper, in MiB. The combined total adds the two current working sets, so shared memory can be counted twice. Peak values cover the lifetime of each process. Readings vary with the desktop, graphics driver, images and activity. Closing the window releases the app process. Turning off **Daily** stops the helper.
 
 ## Next wallpaper
 

@@ -1,64 +1,147 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="BingWallpaper.Desktop.DailyWindow"
-        Title="Daily downloads" Icon="/Assets/App.png" Width="548" Height="668"
-        MinWidth="495" MinHeight="400" WindowStartupLocation="CenterOwner"
+        Title="Daily downloads" Icon="/Assets/App.png" Width="570" Height="648"
+        MinWidth="515" MinHeight="410" WindowStartupLocation="CenterOwner"
         Background="#191B20" Foreground="#F8F8FA" FontFamily="avares://Avalonia.Fonts.Inter/Assets#Inter">
-  <Grid RowDefinitions="*,Auto" Margin="24,20,24,22">
-    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Spacing="14">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Text="Daily downloads" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <ToggleSwitch x:Name="EnabledSwitch" Grid.Column="1" AutomationProperties.Name="Daily downloads"
-                        OnContent="On" OffContent="Off" HorizontalAlignment="Right"/>
-        </Grid>
-        <TextBlock Foreground="#CDD1DB" TextWrapping="Wrap" LineHeight="20"
-                   Text="Save distinct photos from all regions. When on, a helper starts at sign-in and checks hourly, even with this window closed."/>
-        <Border Padding="16" CornerRadius="12" Background="#24262D">
-          <StackPanel Spacing="8">
-            <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="Daily folder and size" FontWeight="SemiBold" VerticalAlignment="Center"/>
-              <Button x:Name="UseCurrent" Grid.Column="1" Height="28" Foreground="#FFAB7C"
-                      Padding="6,0" Click="UseCurrentClick" Content="Use main window settings"/>
-            </Grid>
-            <TextBlock x:Name="Destination" TextWrapping="Wrap" Foreground="#C9CCD5" FontSize="13" MaxLines="2" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="Resolution" FontWeight="SemiBold" Foreground="#FFAB7C"/>
-          </StackPanel>
-        </Border>
-        <StackPanel x:Name="DesktopOptions" Spacing="7">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="Set desktop wallpaper daily" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <ToggleSwitch x:Name="SetDesktop" Grid.Column="1" AutomationProperties.Name="Set desktop wallpaper daily"
-                          OnContent="On" OffContent="Off" HorizontalAlignment="Right"/>
-          </Grid>
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="9">
-            <CheckBox x:Name="RotateToday" Content="Rotate today’s photos every" VerticalAlignment="Center"/>
-            <NumericUpDown Grid.Column="1" x:Name="Minutes" Minimum="1" Maximum="1440" Increment="1"
-                           Value="60" FormatString="0" Width="126" Height="40" AutomationProperties.Name="Rotation interval in minutes"/>
-            <TextBlock Grid.Column="2" Text="minutes" VerticalAlignment="Center"/>
-          </Grid>
-          <TextBlock x:Name="DesktopHint" TextWrapping="Wrap" LineHeight="18" FontSize="13" Foreground="#BEC3CF"/>
-        </StackPanel>
-        <StackPanel x:Name="Retention" Spacing="9">
-          <TextBlock Text="Photos saved by daily downloads" FontWeight="SemiBold"/>
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-            <ComboBox x:Name="Policy" SelectedIndex="0" AutomationProperties.Name="Retention">
-              <ComboBoxItem Content="Keep forever"/>
-              <ComboBoxItem Content="Delete after"/>
-            </ComboBox>
-            <StackPanel Grid.Column="1" x:Name="Age" Orientation="Horizontal" Spacing="8" IsVisible="False">
-              <NumericUpDown x:Name="Days" Minimum="1" Maximum="3650" Increment="1" Value="30"
-                             FormatString="0" Width="115" Height="40" AutomationProperties.Name="Number of days"/>
-              <TextBlock Text="days" VerticalAlignment="Center"/>
+  <Window.Styles>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="Foreground" Value="#BEC3CF"/>
+      <Setter Property="LineHeight" Value="19"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="12,8"/>
+    </Style>
+  </Window.Styles>
+  <Grid RowDefinitions="Auto,*,Auto,Auto" Margin="24,19,24,21">
+    <StackPanel Spacing="8" Margin="0,0,0,12">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="Daily downloads" Classes="label" FontSize="22"/>
+        <ToggleSwitch x:Name="EnabledSwitch" Grid.Column="1" AutomationProperties.Name="Daily downloads"
+                      OnContent="On" OffContent="Off" HorizontalAlignment="Right"/>
+      </Grid>
+      <TextBlock Classes="hint" Text="Save distinct photos from all regions. When on, a helper starts at sign-in and checks hourly, even with this window closed."/>
+    </StackPanel>
+    <TabControl Grid.Row="1" x:Name="Tabs">
+      <TabItem Header="Downloads">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="16" Margin="0,12,0,0">
+            <Border Padding="16" CornerRadius="12" Background="#24262D">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="Daily folder and size" Classes="label"/>
+                  <Button x:Name="UseCurrent" Grid.Column="1" Height="28" Foreground="#FFAB7C"
+                          Padding="6,0" Click="UseCurrentClick" Content="Use main window settings"/>
+                </Grid>
+                <TextBlock x:Name="Destination" Classes="hint" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="Resolution" Classes="label" Foreground="#FFAB7C"/>
+              </StackPanel>
+            </Border>
+            <StackPanel x:Name="Retention" Spacing="9">
+              <TextBlock Text="Photos saved by daily downloads" Classes="label"/>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                <ComboBox x:Name="Policy" SelectedIndex="0" AutomationProperties.Name="Retention">
+                  <ComboBoxItem Content="Keep forever"/>
+                  <ComboBoxItem Content="Delete after"/>
+                </ComboBox>
+                <StackPanel Grid.Column="1" x:Name="Age" Orientation="Horizontal" Spacing="8" IsVisible="False">
+                  <NumericUpDown x:Name="Days" Minimum="1" Maximum="3650" Increment="1" Value="30"
+                                 FormatString="0" Width="126" Height="40" AutomationProperties.Name="Number of days"/>
+                  <TextBlock Text="days" VerticalAlignment="Center"/>
+                </StackPanel>
+              </Grid>
+              <TextBlock x:Name="RetentionHint" Classes="hint"/>
             </StackPanel>
-          </Grid>
-          <TextBlock x:Name="RetentionHint" TextWrapping="Wrap" LineHeight="18" FontSize="13" Foreground="#BEC3CF"/>
-        </StackPanel>
-        <TextBlock x:Name="Status" TextWrapping="Wrap" FontSize="13" Foreground="#BEC3CF"/>
-        <TextBlock x:Name="Error" TextWrapping="Wrap" Foreground="#FFA17E" IsVisible="False"/>
-      </StackPanel>
-    </ScrollViewer>
-    <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12" Margin="0,14,0,0">
+            <TextBlock Classes="hint" Text="Open Rotation to set your desktop background and choose which photos to show."/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Rotation">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="12" Margin="0,10,0,0">
+            <TextBlock x:Name="EnableHint" Classes="hint" Foreground="#FFAB7C" Text="Turn on Daily downloads above to enable wallpaper rotation."/>
+            <StackPanel x:Name="DesktopOptions" Spacing="12">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="Set desktop wallpaper daily" Classes="label"/>
+                <ToggleSwitch x:Name="SetDesktop" Grid.Column="1" AutomationProperties.Name="Set desktop wallpaper daily"
+                              OnContent="On" OffContent="Off" HorizontalAlignment="Right"/>
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="9">
+                <CheckBox x:Name="Rotate" Content="Rotate photos every" VerticalAlignment="Center"/>
+                <NumericUpDown Grid.Column="1" x:Name="Minutes" Minimum="1" Maximum="1440" Increment="1"
+                               Value="60" FormatString="0" Width="126" Height="40" AutomationProperties.Name="Rotation interval in minutes"/>
+                <TextBlock Grid.Column="2" Text="minutes" VerticalAlignment="Center"/>
+              </Grid>
+              <Grid x:Name="PlaylistOptions" ColumnDefinitions="96,*,Auto" RowDefinitions="Auto,Auto" RowSpacing="12" ColumnSpacing="9">
+                <TextBlock Classes="label" Text="Photos"/>
+                <ComboBox Grid.Column="1" x:Name="PhotoSource" AutomationProperties.Name="Photos to rotate">
+                  <ComboBoxItem Content="Today’s Bing photos"/>
+                  <ComboBoxItem Content="Last 7 days"/>
+                  <ComboBoxItem Content="Last 30 days"/>
+                  <ComboBoxItem Content="Custom range"/>
+                  <ComboBoxItem Content="Entire folder"/>
+                </ComboBox>
+                <StackPanel Grid.Column="2" x:Name="CustomRange" Orientation="Horizontal" Spacing="7" IsVisible="False">
+                  <NumericUpDown x:Name="Lookback" Minimum="1" Maximum="3650" Increment="1" Value="14"
+                                 FormatString="0" Width="124" Height="40" AutomationProperties.Name="Days including today"/>
+                  <TextBlock Text="days" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Grid.Row="1" Classes="label" Text="Order"/>
+                <ComboBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" x:Name="PhotoOrder" AutomationProperties.Name="Rotation order">
+                  <ComboBoxItem Content="Newest first"/>
+                  <ComboBoxItem Content="Oldest first"/>
+                  <ComboBoxItem Content="Shuffle"/>
+                </ComboBox>
+              </Grid>
+            </StackPanel>
+            <Border Background="#24262D" CornerRadius="12" Padding="14">
+              <StackPanel Spacing="6">
+                <TextBlock x:Name="RotationFolder" FontWeight="Medium" Foreground="#FFAB7C" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="DesktopHint" Classes="hint"/>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="RAM usage">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="0,12,0,0" Spacing="16">
+            <Border Background="#24262D" CornerRadius="12" Padding="18">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="hint" Text="Combined RAM in use"/>
+                <TextBlock x:Name="TotalRam" FontSize="28" FontWeight="SemiBold" Foreground="#FFAB7C"/>
+              </StackPanel>
+            </Border>
+            <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="24" RowSpacing="14" Margin="6,0">
+              <TextBlock Classes="hint" Text="Process"/>
+              <TextBlock Classes="hint" Grid.Column="1" Text="Current" HorizontalAlignment="Right"/>
+              <TextBlock Classes="hint" Grid.Column="2" Text="Peak" HorizontalAlignment="Right"/>
+              <TextBlock Classes="label" Grid.Row="1" Text="App window"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" x:Name="AppCurrent" HorizontalAlignment="Right"/>
+              <TextBlock Grid.Row="1" Grid.Column="2" x:Name="AppPeak" HorizontalAlignment="Right"/>
+              <TextBlock Classes="label" Grid.Row="2" Text="Daily helper"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" x:Name="HelperCurrent" HorizontalAlignment="Right"/>
+              <TextBlock Grid.Row="2" Grid.Column="2" x:Name="HelperPeak" HorizontalAlignment="Right"/>
+            </Grid>
+            <TextBlock Classes="hint" Text="Updated every two seconds while this tab is open. Peak is the highest memory use since each process started. Combined RAM adds the two current readings and may count shared memory twice."/>
+            <TextBlock Classes="hint" Text="Closing the app window frees its memory. The helper runs only when daily downloads are on."/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+    <StackPanel Grid.Row="2" Margin="0,10,0,0">
+      <TextBlock x:Name="Status" Classes="hint" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="Error" TextWrapping="Wrap" Foreground="#FFA17E" IsVisible="False"/>
+    </StackPanel>
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12" Margin="0,14,0,0">
       <Button Content="Cancel" IsCancel="True" Click="CancelClick" VerticalAlignment="Center"/>
       <Button x:Name="Save" Content="Save changes" Classes="primary" Click="SaveClick"/>
     </StackPanel>

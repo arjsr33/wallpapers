@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SkiaSharp;
 using System.Runtime.InteropServices;
 
 namespace BingWallpaper.Desktop;
@@ -38,7 +39,7 @@ internal static class DesktopWallpaper
         var first = Path.Combine(Preferences.DataDirectory, "background-1.jpg");
         var second = Path.Combine(Preferences.DataDirectory, "background-2.jpg");
         var target = File.GetLastWriteTimeUtc(first) <= File.GetLastWriteTimeUtc(second) ? first : second;
-        File.Copy(file, target, overwrite: true);
+        PrepareDisplayCopy(file, target);
         File.SetLastWriteTimeUtc(target, DateTime.UtcNow);
         if (OperatingSystem.IsWindows())
             return SystemParametersInfo(0x0014, 0, target, 0x0001 | 0x0002);
@@ -55,6 +56,28 @@ internal static class DesktopWallpaper
         // Older GNOME versions have no separate dark-mode key.
         await RunAsync("gsettings", "set", schema, "picture-uri-dark", uri);
         return true;
+    }
+
+    private static void PrepareDisplayCopy(string file, string target)
+    {
+        // Daily Bing JPEGs can be copied without decoding a full 4K image.
+        if (JpegSize.Read(file) is { Width: > 0, Height: > 0 })
+        {
+            File.Copy(file, target, overwrite: true);
+            return;
+        }
+
+        // Convert only the chosen file for desktops expecting JPEG, leaving originals intact.
+        using var codec = SKCodec.Create(file) ?? throw new InvalidDataException("Unsupported image.");
+        if (codec.Info.Width <= 0 || codec.Info.Height <= 0 ||
+            (long)codec.Info.Width * codec.Info.Height > 64_000_000)
+            throw new InvalidDataException("Image dimensions are outside the supported range.");
+        using var pixels = SKBitmap.Decode(codec) ?? throw new InvalidDataException("Unreadable image.");
+        using var image = SKImage.FromBitmap(pixels);
+        using var jpeg = image.Encode(SKEncodedImageFormat.Jpeg, 95)
+            ?? throw new InvalidDataException("Couldn’t prepare the desktop image.");
+        using var output = File.Create(target);
+        jpeg.SaveTo(output);
     }
 
     private static async Task<bool> RunAsync(string command, params string[] args)
