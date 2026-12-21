@@ -3,7 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 
-public sealed class DownloaderTests : IDisposable
+public sealed partial class DownloaderTests : IDisposable
 {
     private readonly string output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
     private readonly ConcurrentBag<Uri> requests = [];

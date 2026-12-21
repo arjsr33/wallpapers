@@ -9,11 +9,11 @@ These x64 desktop builds include the .NET runtime. All downloads are available o
 
 | System | Download | Get started |
 | --- | --- | --- |
-| Windows | [BingWallpapers.exe](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.1.0/BingWallpapers.exe) | Double-click the EXE. The build is unsigned, so Windows may show a publisher warning. |
-| Ubuntu and Debian | [Debian package](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.1.0/bing-wallpapers_1.1.0_amd64.deb) | Install the package and open **Bing Wallpapers** from Applications. |
-| Other Linux desktops | [Portable archive](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.1.0/BingWallpapers-linux-x64.tar.gz) | Extract the archive and run **BingWallpapers**. To add it to your application grid, run `bash install.sh` inside the extracted folder. |
+| Windows | [BingWallpapers.exe](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.2.0/BingWallpapers.exe) | Double-click the EXE. The build is unsigned, so Windows may show a publisher warning. |
+| Ubuntu and Debian | [Debian package](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.2.0/bing-wallpapers_1.2.0_amd64.deb) | Install the package and open **Bing Wallpapers** from Applications. |
+| Other Linux desktops | [Portable archive](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.2.0/BingWallpapers-linux-x64.tar.gz) | Extract the archive and run **BingWallpapers**. To add it to your application grid, run `bash install.sh` inside the extracted folder. |
 
-[SHA-256 checksums](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.1.0/SHA256SUMS) are available for all three files.
+[SHA-256 checksums](https://github.com/arjsr33/bing-wallpapers/releases/download/v1.2.0/SHA256SUMS) are available for all three files.
 
 ![Bing Wallpapers showing a daily collection, photo previews and the download controls](docs/desktop.png)
 
@@ -29,6 +29,27 @@ These x64 desktop builds include the .NET runtime. All downloads are available o
 
 For older dates the app looks up image IDs using the [Bing Wallpaper Archive](https://github.com/npanuhin/Bing-Wallpaper-Archive) at `bing.npanuhin.me`. Coverage varies by date and region. The photos come from Bing.
 
+### Why can 15 regions show just one photo?
+
+Bing often publishes the same photograph in many markets with different captions and localized file IDs. **All regions** groups these by Bing photo ID and calendar date. The badge shows how many feeds share the current photo. Hover over it to see their names, or over the region count below the preview to see the breakdown and any missing feeds. There is no limit of three per day. The app checks 15 live feeds, including the rest-of-world feed, and up to 13 historical indexes. Coverage depends on the date, region and wallpaper availability.
+
+## Daily downloads
+
+**Off by default.** Browsing wallpapers does not register a startup item. To enable daily saving, choose **Save to** and the resolution in the main window, open **Daily**, switch it on, and save. Daily downloads use that folder and size for all regions. To update them later, change the main window settings and choose **Daily → Use main window settings**. A one-off download elsewhere leaves the daily folder alone.
+
+- The per-user helper checks immediately, at sign-in, at local midnight, and hourly while signed in. It can run with the window closed. Hourly checks pick up late regions and retry failures. It catches up within Bing’s recent feed, up to eight days including today, starting on the day you enabled it.
+- Each distinct photo is saved once per day and size as a JPEG. The helper leaves your desktop background alone. **Daily** shows the last check and any errors.
+- **Keep forever** is the default. **Delete after** permanently removes only unchanged daily downloads in the configured folder after 1–3650 days from download. This includes earlier daily downloads in that folder. Manual downloads, pre-existing photos and edited files are excluded. There is no archive.
+- Switch **Daily** off and save to stop checks and automatic deletion, remove the login entry and keep existing photos. Turn it off before moving or uninstalling a portable copy. Enabling it uses the current executable path in the Windows user’s Run key or a Linux XDG autostart entry.
+
+## Next wallpaper
+
+Click **Next wallpaper** to save and apply one photo, starting from the displayed date and region. Repeated clicks continue through earlier dates. Existing copies are reused. The preview arrows only browse. This button works with Daily off and never enables it.
+
+Windows, GNOME, KDE Plasma with `plasma-apply-wallpaperimage`, Cinnamon and MATE support desktop changes. Other desktops can still save the files. The app keeps up to two local display copies so expiration won’t break your current wallpaper.
+
+On Linux, right-click the installed launcher and choose **Next wallpaper** where desktop actions are supported. For a custom shortcut, run `BingWallpapers.exe --next` on Windows, `bing-wallpapers --next` with the Debian package or `./BingWallpapers --next` from the portable folder. Shortcuts use all regions from today and your last manual folder and size. The system slideshow’s own Next command remains separate.
+
 ## Linux desktop integration
 
 The Linux build runs on x64 glibc desktops with X11 or XWayland. Choose the Debian package or the portable version. To use the portable version from a terminal, run these commands from your downloads directory.
@@ -43,7 +64,7 @@ The optional `bash install.sh` step copies the app, icon and desktop entry into 
 
 ## Build from source
 
-The Avalonia desktop project uses the .NET 10 SDK. Running `bash packaging/publish.sh` on Linux with the SDK, Bash, tar and dpkg-deb builds the Windows and Linux packages in `dist/`.
+The app uses [Avalonia](https://github.com/AvaloniaUI/Avalonia), an open-source .NET framework for the desktop interface. Build it with the .NET 10 SDK. Running `bash packaging/publish.sh` on Linux with the SDK, Bash, tar and dpkg-deb builds the Windows and Linux packages in `dist/`.
 
 ```sh
 dotnet run --project BingWallpaper.Desktop

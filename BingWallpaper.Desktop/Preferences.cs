@@ -6,6 +6,8 @@ internal sealed record Preferences(string Folder, bool FullHD, bool SaveMetadata
 {
     private static readonly string FilePath = PreferencesPath();
 
+    internal static string DataDirectory => Path.GetDirectoryName(FilePath)!;
+
     private static string PreferencesPath()
     {
         // A fresh Linux account may not have created its data directory yet.
@@ -34,8 +36,7 @@ internal sealed record Preferences(string Folder, bool FullHD, bool SaveMetadata
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this));
+            StateFiles.Write(FilePath, this);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

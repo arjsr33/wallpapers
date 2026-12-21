@@ -75,7 +75,7 @@ public partial class MainWindow
 
     private void SetSaving(bool busy)
     {
-        Toolbar.IsEnabled = FolderButton.IsEnabled = Quality.IsEnabled = OptionsButton.IsEnabled =
+        DailyButton.IsEnabled = Rotate.IsEnabled = Toolbar.IsEnabled = FolderButton.IsEnabled = Quality.IsEnabled = OptionsButton.IsEnabled =
             Selection.IsEnabled = ToggleAll.IsEnabled = Thumbnails.IsEnabled = DownloadIcon.IsVisible = !busy;
         if (busy)
             DownloadLabel.Text = "Cancel";
@@ -97,12 +97,76 @@ public partial class MainWindow
             {
                 IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
                 Padding = new Avalonia.Thickness(20),
-                Text = "Bing Wallpapers 1.1\n\nAn independent downloader for Bing homepage photos. " +
+                Text = "Bing Wallpapers 1.2\n\nAn independent downloader for Bing homepage photos. " +
                     "Photo credits appear with each preview. For older dates the app looks up image IDs at bing.npanuhin.me.\n\n" +
+                    "Avalonia is the open-source .NET framework used for the Windows and Linux interface. " +
+                    "The notices below credit the teams who built the software components bundled with this app.\n\n" +
                     "Third-party notices\n\n" + reader.ReadToEnd()
             }
         };
         await about.ShowDialog(this);
+    }
+
+    private void UpdateDaily()
+    {
+        var active = DailyService.Load() is not null;
+        DailyLabel.Text = active ? "Daily on" : "Daily";
+        DailyIcon.Stroke = Avalonia.Media.Brush.Parse(active ? "#FFAB7C" : "#CDD1DB");
+        ToolTip.SetTip(DailyButton, active ? "Manage daily downloads" : "Set up optional daily downloads");
+    }
+
+    private async void DailyClick(object? sender, RoutedEventArgs e)
+    {
+        var window = new DailyWindow(folder, selectedSize);
+        var applied = await window.ShowDialog<bool>(this);
+        UpdateDaily();
+        if (applied) ShowNotice(DailyService.Load() is null ? "Daily downloads are off." : "Daily downloads are on. Checking for wallpapers…");
+    }
+
+    private async void RotateClick(object? sender, RoutedEventArgs e)
+    {
+        if (saving != null) return;
+        using var operation = new CancellationTokenSource();
+        saving = operation;
+        SetSaving(true);
+        Download.IsEnabled = true;
+        var options = new DownloadOptions
+        {
+            OutputDirectory = folder, Quality = selectedSize, SaveMetadata = Metadata.IsChecked == true
+        };
+        var market = Regions.Keys.ElementAt(RegionBox.SelectedIndex);
+        var start = DateOnly.FromDateTime(date);
+        RotationResult? result = null;
+        string message;
+        try
+        {
+            ShowNotice("Finding your next wallpaper…", progress: true);
+            result = await Task.Run(() => new WallpaperRotation(http, Preferences.DataDirectory)
+                .NextAsync(options, start, market, operation.Token), operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            var applied = await Task.Run(() => DesktopWallpaper.ApplyAsync(result.Path), operation.Token);
+            message = applied ? $"Desktop updated · {result.Image.Identifier} · {result.Image.DisplayDate}"
+                : "Photo saved. This desktop couldn’t apply it automatically.";
+        }
+        catch (OperationCanceledException) { message = "Next wallpaper cancelled."; }
+        catch (Exception ex) { message = $"Couldn’t set the wallpaper. {ex.Message}"; }
+        finally
+        {
+            saving = null;
+            SetSaving(false);
+        }
+        if (closed) return;
+        if (result != null)
+        {
+            var index = tiles.FindIndex(t => t.Photo.Primary.Identifier == result.Image.Identifier);
+            if (result.Image.Day == start && index >= 0) ShowPhoto(index);
+            else
+            {
+                date = result.Image.Day.ToDateTime(TimeOnly.MinValue);
+                _ = LoadDayAsync(result.Image.Identifier);
+            }
+        }
+        ShowNotice(message, result != null);
     }
 
     private async void DownloadClick(object? sender, RoutedEventArgs e)

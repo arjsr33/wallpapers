@@ -17,7 +17,9 @@ exec_path="${exec_path//\"/\\\\\"}"
 exec_path="${exec_path//\$/\\\\\$}"
 exec_path="${exec_path//\`/\\\\\`}"
 while IFS= read -r line; do
-    if [[ $line == Exec=* ]]; then
+    if [[ $line == "Exec=/usr/bin/bing-wallpapers --next" ]]; then
+        printf 'Exec="%s" --next\n' "$exec_path"
+    elif [[ $line == Exec=* ]]; then
         printf 'Exec="%s"\n' "$exec_path"
     else
         printf '%s\n' "$line"

@@ -19,11 +19,16 @@ public class DownloadOptions
     }
 }
 
+public sealed record SavedWallpaper(DownloadStatus Status, string? Path);
+
 public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Action<string>? log = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
-    public async Task<DownloadStatus> SaveAsync(Wallpaper photo, CancellationToken token)
+    public async Task<DownloadStatus> SaveAsync(Wallpaper photo, CancellationToken token) =>
+        (await SaveFileAsync(photo, token)).Status;
+
+    public async Task<SavedWallpaper> SaveFileAsync(Wallpaper photo, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(options.OutputDirectory);
@@ -38,7 +43,7 @@ public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Act
         if (!options.Overwrite && FindExisting(stem, sources, labels) is { } existing)
         {
             log?.Invoke($"  Already exists: {Path.GetFileName(existing)}");
-            return DownloadStatus.Skipped;
+            return new(DownloadStatus.Skipped, existing);
         }
 
         foreach (var candidate in candidates)
@@ -48,16 +53,17 @@ public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Act
             {
                 // Keep a previous low-resolution or damaged file intact.
                 path = Path.Combine(options.OutputDirectory, $"{stem}_{candidate.Label}_verified.jpg");
+                if (File.Exists(path)) continue;
             }
             if (await TryDownloadAsync(candidate, path, markets, token))
             {
-                return DownloadStatus.Downloaded;
+                return new(DownloadStatus.Downloaded, path);
             }
         }
 
         var requirement = options.Quality is "4k" or "uhd" ? "4K JPEG (at least 3840x2160)" : $"{options.Quality} JPEG";
         log?.Invoke($"No valid {requirement} available for {image.DisplayDate} {image.Identifier}.");
-        return DownloadStatus.Failed;
+        return new(DownloadStatus.Failed, null);
     }
 
     private string? FindExisting(string stem, BingImage[] sources, string[] labels)
@@ -140,7 +146,7 @@ public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Act
         }
     }
 
-    private static Task SaveMetadataAsync(
+    private async Task SaveMetadataAsync(
         string path, ImageCandidate candidate, JpegSize size, string[] markets, long bytes, CancellationToken token)
     {
         var image = candidate.Image;
@@ -162,8 +168,11 @@ public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Act
             image.Copyright,
             image.CopyrightLink
         };
-        return File.WriteAllTextAsync(Path.ChangeExtension(path, ".json"),
-            JsonSerializer.Serialize(metadata, JsonOptions), token);
+        var target = Path.ChangeExtension(path, ".json");
+        if (!options.Overwrite && File.Exists(target)) return;
+        await using var output = new FileStream(target, options.Overwrite ? FileMode.Create : FileMode.CreateNew,
+            FileAccess.Write, FileShare.None);
+        await JsonSerializer.SerializeAsync(output, metadata, JsonOptions, token);
     }
 }
 

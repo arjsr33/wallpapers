@@ -11,7 +11,7 @@ public partial class MainWindow
     private CancellationTokenSource? checkingSizes;
     private string selectedSize;
 
-    private static string SizeText(string quality) => quality switch
+    internal static string SizeText(string quality) => quality switch
     {
         "4k" => "4K UHD",
         "original" => "Original",

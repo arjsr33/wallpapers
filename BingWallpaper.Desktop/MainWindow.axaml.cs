@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         var prefs = Preferences.Load();
         folder = prefs.Folder;
+        UpdateDaily();
         UpdateFolder();
         Metadata.IsChecked = prefs.SaveMetadata;
         selectedSize = prefs.Resolution is { } value && WallpaperSize.IsSupported(value)
@@ -83,7 +84,7 @@ public partial class MainWindow : Window
         _ = LoadDayAsync();
     }
 
-    private async Task LoadDayAsync()
+    private async Task LoadDayAsync(string? focus = null)
     {
         if (closed || saving != null || RegionBox.SelectedIndex < 0) return;
         loading?.Cancel();
@@ -132,7 +133,7 @@ public partial class MainWindow : Window
                 Thumbnails.Children.Add(tile);
             }
             PhotoScroll.Offset = default;
-            ShowPhoto(0);
+            ShowPhoto(Math.Max(0, tiles.FindIndex(t => t.Photo.Primary.Identifier == focus)));
             if (collection.Errors.Count > 0)
                 ShowNotice("Some regions could not be reached. Refresh to try again.");
             using var slots = new SemaphoreSlim(4);
@@ -157,6 +158,9 @@ public partial class MainWindow : Window
         RegionStatus.Text = result.Markets.Length == 1 ? Regions[result.Markets[0]]
             : $"{published} of {result.Markets.Length} regions available";
         var details = new List<string>();
+        foreach (var photo in result.Photos)
+            details.Add($"{photo.Primary.Identifier} · {string.Join(", ", photo.Sources.Select(s => s.Market).Distinct())}");
+        if (result.Unavailable > 0) details.Add($"{result.Unavailable} unavailable as wallpapers");
         if (result.Missing.Count > 0)
             details.Add("No entry for this date in " + string.Join(", ", result.Missing.Select(code => Regions[code])));
         details.AddRange(result.Errors);
@@ -252,7 +256,8 @@ public partial class MainWindow : Window
         PhotoCredit.Text = image.Copyright;
         ToolTip.SetTip(PhotoTitle, PhotoTitle.Text);
         ToolTip.SetTip(PhotoCredit, image.Copyright);
-        Counter.Text = $"{current + 1} / {tiles.Count}";
+        var feeds = tile.Photo.Sources.Select(s => s.Market).Distinct().Count();
+        Counter.Text = $"{current + 1} / {tiles.Count}  ·  {feeds} {(feeds == 1 ? "region" : "regions")}";
         ToolTip.SetTip(Counter, string.Join(", ", tile.Photo.Sources.Select(s => Regions[s.Market])));
         PrevPhoto.IsVisible = NextPhoto.IsVisible = tiles.Count > 1;
     }

@@ -76,12 +76,20 @@
                   CornerRadius="18" Background="#900B0C10">
             <TextBlock x:Name="Counter" FontSize="13" FontWeight="SemiBold"/>
           </Border>
+          <Button x:Name="Rotate" Click="RotateClick" HorizontalAlignment="Right" VerticalAlignment="Top"
+                  Margin="20" Background="#B0121419" CornerRadius="18" Height="36" Padding="14,0"
+                  ToolTip.Tip="Save and set the next desktop wallpaper, starting from this date. Continue into earlier days.">
+            <StackPanel Orientation="Horizontal" Spacing="7">
+              <Path Classes="symbol" Stroke="White" Data="M5,6 L14,12 5,18 Z M18,6 V18"/>
+              <TextBlock Text="Next wallpaper" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
           <Button Grid.RowSpan="3" Classes="nav" x:Name="PrevPhoto" Margin="18,0" Click="PrevPhotoClick"
-                  HorizontalAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="Previous wallpaper">
+                  HorizontalAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="Previous preview">
             <Path Classes="symbol" Stroke="White" StrokeThickness="2" Data="M14.5,5.5 L8,12 14.5,18.5"/>
           </Button>
           <Button Grid.RowSpan="3" Classes="nav" x:Name="NextPhoto" Margin="18,0" Click="NextPhotoClick"
-                  HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.Name="Next wallpaper">
+                  HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.Name="Next preview">
             <Path Classes="symbol" Stroke="White" StrokeThickness="2" Data="M9.5,5.5 L16,12 9.5,18.5"/>
           </Button>
           <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="30,0,26,28" ColumnSpacing="20">
@@ -134,7 +142,7 @@
     </Grid>
 
     <Border Grid.Row="3" Background="#1C1E23" BorderThickness="0,1,0,0" BorderBrush="#303239" Padding="26,0">
-      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="14">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
         <Button x:Name="FolderButton" Height="60" Padding="8,0" Margin="-8,0,0,0" HorizontalContentAlignment="Stretch"
                 HorizontalAlignment="Stretch" VerticalAlignment="Center" Click="ChooseFolderClick" AutomationProperties.Name="Choose download folder">
           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
@@ -146,7 +154,14 @@
             <Path Classes="symbol" Grid.Column="2" Stroke="#A3A9B7" Data="M8,10 L12,14 16,10"/>
           </Grid>
         </Button>
-        <Button Grid.Column="1" x:Name="OptionsButton" Classes="icon" ToolTip.Tip="Download options"
+        <Button Grid.Column="1" x:Name="DailyButton" Click="DailyClick" VerticalAlignment="Center"
+                AutomationProperties.Name="Daily downloads" Padding="10,0">
+          <StackPanel Orientation="Horizontal" Spacing="7">
+            <Path x:Name="DailyIcon" Classes="symbol" Data="M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V12 L15.5,14"/>
+            <TextBlock x:Name="DailyLabel" VerticalAlignment="Center" Text="Daily"/>
+          </StackPanel>
+        </Button>
+        <Button Grid.Column="2" x:Name="OptionsButton" Classes="icon" ToolTip.Tip="Download options"
                 VerticalAlignment="Center" AutomationProperties.Name="Download options">
           <Path Classes="symbol" Data="M3,7 H8 M12,7 H21 M3,17 H13 M17,17 H21 M12,7 A2,2 0 1 1 8,7 A2,2 0 1 1 12,7 M17,17 A2,2 0 1 1 13,17 A2,2 0 1 1 17,17"/>
           <Button.Flyout>
@@ -162,7 +177,7 @@
             </Flyout>
           </Button.Flyout>
         </Button>
-        <Button Grid.Column="2" x:Name="Quality" Height="46" Width="158" Padding="12,0" Background="#23252A"
+        <Button Grid.Column="3" x:Name="Quality" Height="46" Width="158" Padding="12,0" Background="#23252A"
                 BorderThickness="1" BorderBrush="#3D4047" VerticalAlignment="Center" HorizontalContentAlignment="Stretch"
                 AutomationProperties.Name="Image resolution" ToolTip.Tip="Choose a size available for every selected photo">
           <Grid ColumnDefinitions="*,Auto">
@@ -182,7 +197,7 @@
             </Flyout>
           </Button.Flyout>
         </Button>
-        <Button Grid.Column="3" x:Name="Download" Classes="primary" VerticalAlignment="Center" Click="DownloadClick"
+        <Button Grid.Column="4" x:Name="Download" Classes="primary" VerticalAlignment="Center" Click="DownloadClick"
                 IsEnabled="False" MinWidth="192">
           <StackPanel Orientation="Horizontal" Spacing="10">
             <Path x:Name="DownloadIcon" Classes="symbol" Stroke="#23150D" StrokeThickness="1.9" Data="M12,3 V15 M7,10 L12,15 17,10 M4,15 V18 Q4,20 6,20 H18 Q20,20 20,18 V15"/>
