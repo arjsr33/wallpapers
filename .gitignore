@@ -1,0 +1,15 @@
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+
+Bing Wallpapers/
+downloads/
+
+publish-linux/
+dist/
+artifacts/
+publish/
+publish-self-contained/

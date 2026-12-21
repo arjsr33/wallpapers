@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="tile"><rect x="5" y="5" width="246" height="246" rx="58"/></clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2=".25" y2="1">
+      <stop stop-color="#fd4965"/><stop offset=".56" stop-color="#ff9041"/><stop offset="1" stop-color="#ffe595"/>
+    </linearGradient>
+    <linearGradient id="lake" x2=".15" y2="1">
+      <stop stop-color="#ffdb91"/><stop offset=".28" stop-color="#ff8870"/>
+      <stop offset=".66" stop-color="#b560a9"/><stop offset="1" stop-color="#574fac"/>
+    </linearGradient>
+    <linearGradient id="light" x2="1" y2="1"><stop stop-color="#8465d6"/><stop offset="1" stop-color="#ce70a7"/></linearGradient>
+    <linearGradient id="peaks" x2=".32" y2="1"><stop stop-color="#25377c"/><stop offset="1" stop-color="#6140a4"/></linearGradient>
+    <linearGradient id="shore" x2=".5" y2="1"><stop stop-color="#243472"/><stop offset="1" stop-color="#141a45"/></linearGradient>
+  </defs>
+  <g clip-path="url(#tile)">
+    <path fill="url(#sky)" d="M0 0H256V164H0Z"/>
+    <circle fill="#ffedb7" cx="168" cy="94" r="54"/>
+    <circle fill="#fff8db" cx="168" cy="94" r="49"/>
+    <path fill="#e57776" d="M66 157l71-35 13 6 53-29 53 20v45H66Z"/>
+    <path fill="url(#light)" d="M0 130 27 114 39 116 86 57Q91 51 96 58L154 128 183 155H0Z"/>
+    <path fill="url(#peaks)" d="m91 56 64 71 33 30H50l49-44-14-3 14-19Z"/>
+    <path fill="#fff4de" d="m50 103 36-46q5-6 10 1l37 43-26-13 4 13-19-19-14 15 2-12Z"/>
+    <path fill="#594692" d="m256 82-25 9-30 30-17 4-35 34h107Z"/>
+    <path fill="url(#lake)" d="M0 152H256V256H0Z"/>
+    <path fill="#ffefb5" d="M128 152h51l-8 5h-34Zm9 12h28l8 4h-43Zm8 12h20l-5 4h-24Z"/>
+    <path fill="url(#shore)" d="M0 91 15 102 28 120 48 128 81 153 124 166 0 173Zm256 16-23 7-22 27-37 14 82 5Z"/>
+    <path fill="#36317a" d="m256 165-92 19 48 7-32 22 76-5Z"/>
+    <path fill="#1a1d50" d="m0 162 37 11 37 2 64 27-68 34H0Z"/>
+    <path fill="#15183c" d="m0 182 103 46 75-29 22 1 56-17v73H0Z"/>
+    <rect x="6.5" y="6.5" width="243" height="243" rx="57" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="3"/>
+  </g>
+</svg>

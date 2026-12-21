@@ -1,0 +1,195 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="BingWallpaper.Desktop.MainWindow"
+        Title="Bing Wallpapers" Icon="/Assets/App.png"
+        Width="1100" Height="812" MinWidth="810" MinHeight="560"
+        Background="#141519" Foreground="#F8F8FA" FontFamily="avares://Avalonia.Fonts.Inter/Assets#Inter"
+        WindowStartupLocation="CenterScreen">
+  <Grid RowDefinitions="80,*,108,90">
+    <Grid x:Name="Toolbar" Margin="26,0" ColumnDefinitions="*,Auto,*">
+      <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+        <Image Source="/Assets/App.png" Width="36" Height="36"/>
+        <TextBlock Text="Bing Wallpapers" FontWeight="SemiBold" FontSize="20" VerticalAlignment="Center"/>
+      </StackPanel>
+      <Border Grid.Column="1" CornerRadius="10" VerticalAlignment="Center"
+              Background="#23252A" BorderBrush="#3D4047" BorderThickness="1">
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="Earlier" Classes="icon" Click="EarlierClick" ToolTip.Tip="Previous day"
+                  AutomationProperties.Name="Previous day">
+            <Path Classes="symbol" Data="M14.5,6.5 L9,12 14.5,17.5"/>
+          </Button>
+          <Button x:Name="DateButton" Padding="8,0" ToolTip.Tip="Choose date" Click="DateButtonClick">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Path Classes="symbol" StrokeThickness="1.55" Data="M6,5 H18 Q20,5 20,7 V18 Q20,20 18,20 H6 Q4,20 4,18 V7 Q4,5 6,5 Z M8,3 V7 M16,3 V7 M4,10 H20"/>
+              <TextBlock x:Name="DateLabel" VerticalAlignment="Center"/>
+            </StackPanel>
+            <Button.Flyout>
+              <Flyout Placement="Bottom">
+                <StackPanel Spacing="8">
+                  <Calendar x:Name="DateCalendar" HorizontalAlignment="Center"/>
+                  <Button Click="TodayClick" Content="Today" HorizontalAlignment="Stretch" Background="#393A40"/>
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
+          <Button x:Name="Later" Classes="icon" Click="LaterClick" ToolTip.Tip="Next day"
+                  AutomationProperties.Name="Next day">
+            <Path Classes="symbol" Data="M9.5,6.5 L15,12 9.5,17.5"/>
+          </Button>
+        </StackPanel>
+      </Border>
+      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+        <Grid>
+          <ComboBox x:Name="RegionBox" Width="174" Padding="39,0,6,0" VerticalContentAlignment="Center"
+                    MaxDropDownHeight="415" AutomationProperties.Name="Region"/>
+          <Path Classes="symbol" IsHitTestVisible="False" HorizontalAlignment="Left" Margin="10,0,0,0"
+                StrokeThickness="1.45" Data="M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M3,12 H21 M12,3 C7,8 7,16 12,21 C17,16 17,8 12,3"/>
+        </Grid>
+        <Button Classes="icon" Click="RefreshClick" ToolTip.Tip="Refresh wallpapers" AutomationProperties.Name="Refresh wallpapers">
+          <Path Classes="symbol" Data="M20,9 A8.5,8.5 0 0 0 5,7 M20,4 V9 H15 M4,15 A8.5,8.5 0 0 0 19,17 M4,20 V15 H9"/>
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <Border Grid.Row="1" Margin="26,0" Background="#212329" CornerRadius="16" ClipToBounds="True">
+      <Grid>
+        <Image x:Name="Hero" Stretch="UniformToFill" RenderOptions.BitmapInterpolationMode="HighQuality"/>
+        <StackPanel x:Name="Placeholder" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Spacing="14" MaxWidth="560">
+          <ProgressBar x:Name="Loading" Width="170" Height="3" IsIndeterminate="True" Foreground="#FF945C"/>
+          <TextBlock x:Name="EmptyTitle" HorizontalAlignment="Center" FontSize="19" FontWeight="SemiBold" Text="Finding wallpapers…"/>
+          <TextBlock x:Name="EmptyDetail" TextAlignment="Center" TextWrapping="Wrap" Foreground="#B7BCC6"/>
+          <Button x:Name="Retry" IsVisible="False" Click="RefreshClick" HorizontalAlignment="Center"
+                  Background="#36383F" Content="Try again"/>
+        </StackPanel>
+        <Grid x:Name="PhotoOverlay" IsVisible="False" RowDefinitions="Auto,*,Auto">
+          <Border Grid.RowSpan="3" IsHitTestVisible="False">
+            <Border.Background>
+              <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                <GradientStop Offset="0.53" Color="#00060A10"/>
+                <GradientStop Offset="0.78" Color="#57060A10"/>
+                <GradientStop Offset="1" Color="#DA060910"/>
+              </LinearGradientBrush>
+            </Border.Background>
+          </Border>
+          <Border VerticalAlignment="Top" HorizontalAlignment="Left" Margin="20" Padding="12,6"
+                  CornerRadius="18" Background="#900B0C10">
+            <TextBlock x:Name="Counter" FontSize="13" FontWeight="SemiBold"/>
+          </Border>
+          <Button Grid.RowSpan="3" Classes="nav" x:Name="PrevPhoto" Margin="18,0" Click="PrevPhotoClick"
+                  HorizontalAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="Previous wallpaper">
+            <Path Classes="symbol" Stroke="White" StrokeThickness="2" Data="M14.5,5.5 L8,12 14.5,18.5"/>
+          </Button>
+          <Button Grid.RowSpan="3" Classes="nav" x:Name="NextPhoto" Margin="18,0" Click="NextPhotoClick"
+                  HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.Name="Next wallpaper">
+            <Path Classes="symbol" Stroke="White" StrokeThickness="2" Data="M9.5,5.5 L16,12 9.5,18.5"/>
+          </Button>
+          <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="30,0,26,28" ColumnSpacing="20">
+            <StackPanel Spacing="6" VerticalAlignment="Bottom">
+              <TextBlock x:Name="PhotoTitle" FontWeight="SemiBold" FontSize="28" TextTrimming="CharacterEllipsis"/>
+              <TextBlock x:Name="PhotoCredit" FontSize="14" Foreground="#EBFFFFFF" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="Selection" Click="ToggleSelection" Background="#990D0F13"
+                    BorderThickness="1" BorderBrush="#65FFFFFF" VerticalAlignment="Bottom" CornerRadius="20"
+                    ToolTip.Tip="Include this photo in the download">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Border Width="19" Height="19" CornerRadius="10" x:Name="CheckCircle">
+                  <Path x:Name="CheckMark" StrokeThickness="2" Stroke="#29190E" StrokeLineCap="Round"
+                        StrokeJoin="Round" Data="M4.5,9.5 L8,13 14.5,6"/>
+                </Border>
+                <TextBlock x:Name="SelectionLabel" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </Grid>
+        </Grid>
+        <Border x:Name="Notice" IsVisible="False" Background="#F21F2126" CornerRadius="12" VerticalAlignment="Top"
+                HorizontalAlignment="Center" Padding="15,8,6,8" Margin="20,16" MaxWidth="650" BorderBrush="#3FFFFFFF" BorderThickness="1">
+          <StackPanel Spacing="5">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+              <TextBlock x:Name="NoticeText" VerticalAlignment="Center" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
+              <Button Grid.Column="1" x:Name="OpenFolder" Content="Open folder" Foreground="#FFAE83" Click="OpenFolderClick"/>
+              <Button Grid.Column="2" x:Name="Dismiss" Classes="icon" Height="32" Click="DismissClick" AutomationProperties.Name="Dismiss">
+                <Path Classes="symbol" Data="M6,6 L18,18 M6,18 L18,6"/>
+              </Button>
+            </Grid>
+            <ProgressBar x:Name="SavingProgress" IsIndeterminate="True" IsVisible="False" Height="3" Foreground="#FF945C" Margin="0,0,9,0"/>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="26,0" ColumnSpacing="20">
+      <ScrollViewer x:Name="PhotoScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                    VerticalAlignment="Center" HorizontalAlignment="Stretch">
+        <StackPanel x:Name="Thumbnails" Orientation="Horizontal" Spacing="10" Margin="0,4"/>
+      </ScrollViewer>
+      <StackPanel Grid.Column="1" Spacing="5" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+          <TextBlock x:Name="PhotoCount" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Button x:Name="ToggleAll" Height="28" Padding="5,0" FontSize="13" Foreground="#FFA16F"
+                  Click="ToggleAllClick" Content="Clear selection" IsVisible="False"/>
+        </StackPanel>
+        <TextBlock x:Name="RegionStatus" FontSize="13" Foreground="#ACB1BC" HorizontalAlignment="Right"/>
+      </StackPanel>
+    </Grid>
+
+    <Border Grid.Row="3" Background="#1C1E23" BorderThickness="0,1,0,0" BorderBrush="#303239" Padding="26,0">
+      <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="14">
+        <Button x:Name="FolderButton" Height="60" Padding="8,0" Margin="-8,0,0,0" HorizontalContentAlignment="Stretch"
+                HorizontalAlignment="Stretch" VerticalAlignment="Center" Click="ChooseFolderClick" AutomationProperties.Name="Choose download folder">
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+            <Path Classes="symbol" Stroke="#CDD1DB" Data="M3,7 Q3,5 5,5 H9 L11.5,8 H19 Q21,8 21,10 V17 Q21,19 19,19 H5 Q3,19 3,17 Z M3,10 H20"/>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+              <TextBlock Text="Save to" FontSize="12" Foreground="#ABB0BD"/>
+              <TextBlock x:Name="FolderPath" FontSize="14" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+            <Path Classes="symbol" Grid.Column="2" Stroke="#A3A9B7" Data="M8,10 L12,14 16,10"/>
+          </Grid>
+        </Button>
+        <Button Grid.Column="1" x:Name="OptionsButton" Classes="icon" ToolTip.Tip="Download options"
+                VerticalAlignment="Center" AutomationProperties.Name="Download options">
+          <Path Classes="symbol" Data="M3,7 H8 M12,7 H21 M3,17 H13 M17,17 H21 M12,7 A2,2 0 1 1 8,7 A2,2 0 1 1 12,7 M17,17 A2,2 0 1 1 13,17 A2,2 0 1 1 17,17"/>
+          <Button.Flyout>
+            <Flyout Placement="Top">
+              <StackPanel Width="270" Spacing="8">
+                <TextBlock Text="Download options" FontWeight="SemiBold" FontSize="16"/>
+                <CheckBox x:Name="Metadata" Content="Save photo details as JSON"/>
+                <TextBlock Text="Existing photos are skipped. 4K requires at least 3840 × 2160 pixels."
+                           Foreground="#C4C8D1" FontSize="13" TextWrapping="Wrap"/>
+                  <Button Content="Open download folder" Background="#383A40" HorizontalAlignment="Stretch" Click="OpenFolderClick"/>
+                  <Button Classes="muted" Content="About Bing Wallpapers" HorizontalAlignment="Stretch" Click="AboutClick"/>
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+        <Button Grid.Column="2" x:Name="Quality" Height="46" Width="158" Padding="12,0" Background="#23252A"
+                BorderThickness="1" BorderBrush="#3D4047" VerticalAlignment="Center" HorizontalContentAlignment="Stretch"
+                AutomationProperties.Name="Image resolution" ToolTip.Tip="Choose a size available for every selected photo">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock x:Name="QualityLabel" Text="4K UHD" VerticalAlignment="Center"/>
+            <Path Classes="symbol" Grid.Column="1" StrokeThickness="1.3" Data="M7,10 L12,15 17,10"/>
+          </Grid>
+          <Button.Flyout>
+            <Flyout Placement="Top" Opened="SizesOpened" Closed="SizesClosed">
+              <StackPanel Width="242" Spacing="8">
+                <TextBlock FontSize="16" FontWeight="SemiBold" Text="Resolution"/>
+                <TextBlock x:Name="SizeHint" TextWrapping="Wrap" FontSize="13" Foreground="#C4C8D1"/>
+                <ProgressBar x:Name="SizeProgress" IsIndeterminate="True" Height="3" Foreground="#FF945C"/>
+                <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled">
+                  <StackPanel x:Name="SizeList" Spacing="2"/>
+                </ScrollViewer>
+              </StackPanel>
+            </Flyout>
+          </Button.Flyout>
+        </Button>
+        <Button Grid.Column="3" x:Name="Download" Classes="primary" VerticalAlignment="Center" Click="DownloadClick"
+                IsEnabled="False" MinWidth="192">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <Path x:Name="DownloadIcon" Classes="symbol" Stroke="#23150D" StrokeThickness="1.9" Data="M12,3 V15 M7,10 L12,15 17,10 M4,15 V18 Q4,20 6,20 H18 Q20,20 20,18 V15"/>
+            <TextBlock x:Name="DownloadLabel" Text="Download" VerticalAlignment="Center" FontSize="15"/>
+          </StackPanel>
+        </Button>
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

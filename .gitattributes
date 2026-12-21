@@ -1,0 +1,7 @@
+* text=auto
+*.cmd text eol=crlf
+*.sh text eol=lf
+*.svg text eol=lf
+*.png binary
+*.ico binary
+BingWallpaper.Desktop/ThirdPartyNotices.txt -whitespace

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bing Wallpapers
+Comment=Browse and save Bing homepage photos in 4K
+Exec=/usr/bin/bing-wallpapers
+Icon=bing-wallpapers
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=Bing;wallpaper;photo;download;
+StartupWMClass=bing-wallpapers
