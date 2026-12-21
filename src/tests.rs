@@ -1,0 +1,201 @@
+use super::*;
+use crate::library::*;
+use chrono::Duration;
+use std::{fs, path::Path};
+
+#[test]
+fn default_is_inert() {
+    let p = Plan::default();
+    assert!(!p.enabled && !p.set_desktop && !p.auto_update && !p.tray);
+    assert_eq!(
+        (p.cap_mib, p.rotation_minutes, p.delete_after_days),
+        (None, None, None)
+    );
+    assert_eq!(p.source_at(8), Source::Today);
+}
+#[test]
+fn legacy_settings_and_bounds() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p: Plan = serde_json::from_value(serde_json::json!({
+        "Folder":folder.path(),"Quality":"4k","Since":"2026-01-01","Enabled":true,
+        "Source":"Month","Order":"Shuffle","RotationMinutes":12,"CustomDays":14,"SetDesktop":true
+    }))
+    .unwrap();
+    assert!(p.valid() && p.enabled && p.set_desktop && !p.scheduled && !p.tray);
+    assert_eq!(p.order, Order::Shuffle);
+    assert_eq!(p.source_at(6), Source::Month);
+    p.rotation_minutes = Some(0);
+    assert!(!p.valid());
+    p.rotation_minutes = Some(1441);
+    assert!(!p.valid());
+    p.rotation_minutes = None;
+    p.cap_mib = Some(0);
+    assert!(!p.valid());
+    p.cap_mib = None;
+    p.delete_after_days = Some(3651);
+    assert!(!p.valid());
+}
+#[test]
+fn schedule_boundaries() {
+    let p = Plan {
+        source: Source::Week,
+        scheduled: true,
+        evening_source: Source::Favorites,
+        ..Default::default()
+    };
+    for h in [0, 6, 19, 23] {
+        assert_eq!(p.source_at(h), Source::Favorites);
+    }
+    for h in [7, 8, 18] {
+        assert_eq!(p.source_at(h), Source::Week);
+    }
+    assert!(!Plan { morning: 21, ..p }.valid());
+}
+#[test]
+fn dates_and_quality() {
+    assert_eq!(
+        bing::parse_date("20240229").unwrap(),
+        bing::parse_date("2024-02-29").unwrap()
+    );
+    assert!(bing::parse_date("20260229").is_err());
+    assert!(bing::matches_size("4k", (3840, 2160)));
+    assert!(!bing::matches_size("4k", (3840, 1600)));
+    assert!(!bing::matches_size("1080p", (3840, 2160)));
+    assert!(bing::matches_size("1080x1920", (1080, 1920)));
+    assert!(!bing::quality_ok("5000x3000"));
+}
+#[test]
+fn jpeg_validation_and_existing_files() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("2025-03-01_en-US_Beach_1920x1080.jpg");
+    image::RgbImage::new(1920, 1080).save(&file).unwrap();
+    assert_eq!(bing::verified(&file, "1080p"), Some((1920, 1080)));
+    assert_eq!(bing::verified(&file, "4k"), None);
+    assert_eq!(key(&file), "bing:Beach");
+    let photo = bing::Photo {
+        day: bing::parse_date("2025-03-01").unwrap(),
+        id: "Beach".into(),
+        regions: vec!["en-US".into()],
+        title: "".into(),
+        credit: "".into(),
+        assets: vec![],
+    };
+    let save = bing::Save {
+        folder: d.path(),
+        quality: "1080p",
+        metadata: false,
+        overwrite: false,
+        regional: false,
+        remaining: Some(0),
+    };
+    assert!(!save.run(&bing::client(), &photo, &|| true).unwrap().new);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(12000)
+        .unwrap();
+    assert!(bing::verified(&file, "1080p").is_none());
+}
+#[test]
+fn folder_ranges_and_exclusions() {
+    let d = tempfile::tempdir().unwrap();
+    let p = Plan {
+        folder: d.path().into(),
+        custom_days: 3,
+        ..Default::default()
+    };
+    for age in [-1, 0, 2, 3, 6, 7, 29, 30] {
+        fs::write(
+            p.folder
+                .join(format!("{}_test.jpg", today() - Duration::days(age))),
+            b"test",
+        )
+        .unwrap();
+    }
+    fs::write(p.folder.join(".skip.jpg"), b"").unwrap();
+    fs::create_dir(p.folder.join("skip.png")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(p.folder.join(".skip.jpg"), p.folder.join("link.jpg")).unwrap();
+    let ledger = Ledger::default();
+    let mut picks = Picks::default();
+    for (source, n) in [
+        (Source::Today, 0),
+        (Source::Week, 4),
+        (Source::Month, 6),
+        (Source::Custom, 2),
+        (Source::Folder, 8),
+    ] {
+        assert_eq!(
+            playlist(&p, source, &ledger, &picks, today(), 0)
+                .unwrap()
+                .len(),
+            n
+        );
+    }
+    let all = playlist(&p, Source::Folder, &ledger, &picks, today(), 0).unwrap();
+    picks.favorites.insert(key(&all[2]));
+    picks.hidden.insert(key(&all[1]));
+    assert_eq!(
+        playlist(&p, Source::Favorites, &ledger, &picks, today(), 0).unwrap(),
+        vec![all[2].clone()]
+    );
+    assert_eq!(
+        playlist(&p, Source::Folder, &ledger, &picks, today(), 0)
+            .unwrap()
+            .len(),
+        7
+    );
+    let p = Plan {
+        order: Order::Shuffle,
+        ..p
+    };
+    assert_eq!(
+        playlist(&p, Source::Week, &ledger, &picks, today(), 7).unwrap(),
+        playlist(&p, Source::Week, &ledger, &picks, today(), 7).unwrap()
+    );
+}
+fn owned(path: &Path) -> Record {
+    fs::write(path, b"sample").unwrap();
+    Record {
+        path: path.to_owned(),
+        saved: now() - 86401,
+        owned: true,
+        day: today(),
+        modified: stamp(path) as u64,
+        hash: digest(path).unwrap(),
+        ..Default::default()
+    }
+}
+#[test]
+fn cleanup_preserves_unowned_changed_and_starred_images() {
+    let d = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let p = Plan {
+        folder: d.path().to_path_buf(),
+        delete_after_days: Some(1),
+        ..Default::default()
+    };
+    let mut ledger = Ledger {
+        records: (0..5)
+            .map(|i| owned(&p.folder.join(format!("{i}.jpg"))))
+            .collect(),
+    };
+    ledger
+        .records
+        .push(owned(&other.path().join("foreign.jpg")));
+    ledger.records[1].owned = false;
+    ledger.records[2].hash = "different".into();
+    ledger.records[3].saved = now();
+    let mut picks = Picks::default();
+    picks.favorites.insert(key(&ledger.records[4].path));
+    assert_eq!(ledger.expire(&p, &picks, &|| false).unwrap(), 0);
+    assert_eq!(ledger.expire(&p, &picks, &|| true).unwrap(), 1);
+    assert!(!ledger.records[0].path.exists());
+    assert!(ledger.records[1..].iter().all(|r| r.path.exists()));
+}
+#[test]
+fn process_ram() {
+    let (current, peak) = platform::ram(std::process::id()).unwrap();
+    assert!(current > 0 && peak >= current);
+}

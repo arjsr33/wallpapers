@@ -1,4 +1,4 @@
-"""Build Windows and Avalonia icons from the same scalable Linux artwork."""
+"""Build Windows and Linux icons from the same scalable Linux artwork."""
 from io import BytesIO
 from pathlib import Path
 from struct import pack
@@ -9,7 +9,7 @@ import gi
 gi.require_version("Rsvg", "2.0")
 from gi.repository import Rsvg
 
-assets = Path(__file__).resolve().parents[1] / "BingWallpaper.Desktop" / "Assets"
+assets = Path(__file__).resolve().parents[1] / "assets"
 source = Rsvg.Handle.new_from_file(str(assets / "App.svg"))
 sizes = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
 directory = pack("<HHH", 0, 1, len(sizes))

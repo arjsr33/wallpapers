@@ -8,9 +8,19 @@ Terminal=false
 Categories=Graphics;Photography;
 Keywords=Bing;wallpaper;photo;download;
 StartupWMClass=bing-wallpapers
-Actions=NextWallpaper;
+Actions=NextWallpaper;PreviousWallpaper;Pause;
 
 [Desktop Action NextWallpaper]
 Name=Next wallpaper
 Exec=/usr/bin/bing-wallpapers --next
+Icon=bing-wallpapers
+
+[Desktop Action PreviousWallpaper]
+Name=Previous wallpaper
+Exec=/usr/bin/bing-wallpapers --previous
+Icon=bing-wallpapers
+
+[Desktop Action Pause]
+Name=Pause or resume daily downloads
+Exec=/usr/bin/bing-wallpapers --toggle-pause
 Icon=bing-wallpapers

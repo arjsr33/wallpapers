@@ -13,3 +13,4 @@ dist/
 artifacts/
 publish/
 publish-self-contained/
+/target/

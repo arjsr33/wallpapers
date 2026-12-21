@@ -7,6 +7,7 @@ app="$data/bing-wallpapers/BingWallpapers"
 launcher="$data/applications/bing-wallpapers.desktop"
 
 install -Dm755 BingWallpapers "$app"
+install -Dm644 ThirdPartyNotices.txt "$data/bing-wallpapers/ThirdPartyNotices.txt"
 install -Dm644 share/bing-wallpapers.svg "$data/icons/hicolor/scalable/apps/bing-wallpapers.svg"
 install -Dm644 share/bing-wallpapers.png "$data/icons/hicolor/256x256/apps/bing-wallpapers.png"
 mkdir -p "$data/applications"
@@ -17,10 +18,11 @@ exec_path="${exec_path//\"/\\\\\"}"
 exec_path="${exec_path//\$/\\\\\$}"
 exec_path="${exec_path//\`/\\\\\`}"
 while IFS= read -r line; do
-    if [[ $line == "Exec=/usr/bin/bing-wallpapers --next" ]]; then
-        printf 'Exec="%s" --next\n' "$exec_path"
-    elif [[ $line == Exec=* ]]; then
-        printf 'Exec="%s"\n' "$exec_path"
+    if [[ $line == Exec=/usr/bin/bing-wallpapers* ]]; then
+        printf 'Exec="%s"%s\n' "$exec_path" "${line#Exec=/usr/bin/bing-wallpapers}"
+    elif [[ $line == StartupWMClass=* ]]; then
+        # On X11 winit uses the executable basename for WM_CLASS.
+        printf 'StartupWMClass=BingWallpapers\n'
     else
         printf '%s\n' "$line"
     fi
