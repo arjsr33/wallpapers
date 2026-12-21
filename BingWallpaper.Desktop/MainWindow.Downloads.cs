@@ -97,7 +97,7 @@ public partial class MainWindow
             {
                 IsReadOnly = true, AcceptsReturn = true, TextWrapping = Avalonia.Media.TextWrapping.Wrap,
                 Padding = new Avalonia.Thickness(20),
-                Text = "Bing Wallpapers 1.2\n\nAn independent downloader for Bing homepage photos. " +
+                Text = "Bing Wallpapers 1.3\n\nAn independent downloader for Bing homepage photos. " +
                     "Photo credits appear with each preview. For older dates the app looks up image IDs at bing.npanuhin.me.\n\n" +
                     "Avalonia is the open-source .NET framework used for the Windows and Linux interface. " +
                     "The notices below credit the teams who built the software components bundled with this app.\n\n" +

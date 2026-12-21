@@ -1,8 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="BingWallpaper.Desktop.DailyWindow"
-        Title="Daily downloads" Icon="/Assets/App.png" Width="524" Height="545"
-        MinWidth="450" MinHeight="400" WindowStartupLocation="CenterOwner"
+        Title="Daily downloads" Icon="/Assets/App.png" Width="548" Height="668"
+        MinWidth="495" MinHeight="400" WindowStartupLocation="CenterOwner"
         Background="#191B20" Foreground="#F8F8FA" FontFamily="avares://Avalonia.Fonts.Inter/Assets#Inter">
   <Grid RowDefinitions="*,Auto" Margin="24,20,24,22">
     <ScrollViewer HorizontalScrollBarVisibility="Disabled">
@@ -13,7 +13,7 @@
                         OnContent="On" OffContent="Off" HorizontalAlignment="Right"/>
         </Grid>
         <TextBlock Foreground="#CDD1DB" TextWrapping="Wrap" LineHeight="20"
-                   Text="Save each distinct Bing photo from all regions. When on, a helper runs at sign-in and checks hourly for new photos, even with this window closed."/>
+                   Text="Save distinct photos from all regions. When on, a helper starts at sign-in and checks hourly, even with this window closed."/>
         <Border Padding="16" CornerRadius="12" Background="#24262D">
           <StackPanel Spacing="8">
             <Grid ColumnDefinitions="*,Auto">
@@ -25,6 +25,20 @@
             <TextBlock x:Name="Resolution" FontWeight="SemiBold" Foreground="#FFAB7C"/>
           </StackPanel>
         </Border>
+        <StackPanel x:Name="DesktopOptions" Spacing="7">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Set desktop wallpaper daily" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <ToggleSwitch x:Name="SetDesktop" Grid.Column="1" AutomationProperties.Name="Set desktop wallpaper daily"
+                          OnContent="On" OffContent="Off" HorizontalAlignment="Right"/>
+          </Grid>
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="9">
+            <CheckBox x:Name="RotateToday" Content="Rotate today’s photos every" VerticalAlignment="Center"/>
+            <NumericUpDown Grid.Column="1" x:Name="Minutes" Minimum="1" Maximum="1440" Increment="1"
+                           Value="60" FormatString="0" Width="126" Height="40" AutomationProperties.Name="Rotation interval in minutes"/>
+            <TextBlock Grid.Column="2" Text="minutes" VerticalAlignment="Center"/>
+          </Grid>
+          <TextBlock x:Name="DesktopHint" TextWrapping="Wrap" LineHeight="18" FontSize="13" Foreground="#BEC3CF"/>
+        </StackPanel>
         <StackPanel x:Name="Retention" Spacing="9">
           <TextBlock Text="Photos saved by daily downloads" FontWeight="SemiBold"/>
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">

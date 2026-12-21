@@ -3,11 +3,13 @@ using System.Text;
 using System.Text.Json;
 
 public sealed record DailySettings(
-    bool Enabled, string Folder, string Quality, DateOnly Since, int? DeleteAfterDays = null)
+    bool Enabled, string Folder, string Quality, DateOnly Since, int? DeleteAfterDays = null,
+    bool SetDesktop = false, int? RotationMinutes = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Valid => Path.IsPathFullyQualified(Folder) && WallpaperSize.IsSupported(Quality) &&
-        Since != default && DeleteAfterDays is null or (>= 1 and <= 3650);
+        Since != default && DeleteAfterDays is null or (>= 1 and <= 3650) &&
+        RotationMinutes is null or (>= 1 and <= 1440);
 }
 
 public static class StateFiles
@@ -43,7 +45,25 @@ public sealed class DailyDownloads(HttpClient http, string stateDirectory)
     private sealed class History
     {
         public Dictionary<string, DateOnly> Handled { get; init; } = [];
+        // References for display only. Existing copies must never be added to the deletion list.
+        public Dictionary<string, string> LocalFiles { get; init; } = [];
         public List<OwnedFile> Files { get; init; } = [];
+    }
+
+    internal static IEnumerable<string> TodayFiles(string root, DailySettings settings, DateOnly today)
+    {
+        var path = StateFiles.ForFolder(root, "daily", settings.Folder);
+        var history = StateFiles.Read<History>(path);
+        if (history == null) yield break;
+        foreach (var (id, name) in history.LocalFiles)
+        {
+            if (history.Handled.GetValueOrDefault(id) != today ||
+                !id.EndsWith("_" + settings.Quality, StringComparison.Ordinal) ||
+                name != Path.GetFileName(name) || !name.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                !name.StartsWith(today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) + "_",
+                    StringComparison.Ordinal)) continue;
+            yield return Path.Combine(settings.Folder, name);
+        }
     }
 
     // Only the background worker invokes this. Never adopt files found by scanning a folder.
@@ -66,6 +86,9 @@ public sealed class DailyDownloads(HttpClient http, string stateDirectory)
         foreach (var key in history.Handled.Where(p => p.Value < earliest).Select(p => p.Key).ToList())
             history.Handled.Remove(key);
 
+        foreach (var id in history.LocalFiles.Keys.Where(id => history.Handled.GetValueOrDefault(id) != today).ToList())
+            history.LocalFiles.Remove(id);
+
         var collection = await new WallpaperCatalog(http).LoadAsync(null, BingSettings.MaxDaysAvailable,
             "all", false, token);
         var saver = new WallpaperSaver(http, new DownloadOptions
@@ -78,10 +101,17 @@ public sealed class DailyDownloads(HttpClient http, string stateDirectory)
             var image = photo.Primary;
             if (image.Day < settings.Since || image.Day < earliest || image.Day > today) continue;
             var id = $"{image.DisplayDate}_{image.Identifier}_{settings.Quality}";
-            if (history.Handled.ContainsKey(id)) continue;
             CheckEnabled();
             try
             {
+                if (history.Handled.ContainsKey(id))
+                {
+                    // Recover names when upgrading from 1.2 without downloading those files again.
+                    if (image.Day == today && settings.SetDesktop && !history.LocalFiles.ContainsKey(id)
+                        && saver.FindExisting(photo) is { } existing)
+                        history.LocalFiles[id] = Path.GetFileName(existing);
+                    continue;
+                }
                 var result = await saver.SaveFileAsync(photo, token);
                 if (result.Status == DownloadStatus.Failed) { failed++; continue; }
                 if (result.Status == DownloadStatus.Downloaded)
@@ -93,6 +123,7 @@ public sealed class DailyDownloads(HttpClient http, string stateDirectory)
                 }
                 // Remember skipped and expired items so late regional checks won't recreate them.
                 history.Handled[id] = image.Day;
+                if (image.Day == today) history.LocalFiles[id] = Path.GetFileName(result.Path!);
                 StateFiles.Write(path, history);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

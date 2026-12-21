@@ -36,11 +36,8 @@ public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Act
         var image = sources[0];
         var markets = sources.Select(source => source.Market).Distinct().ToArray();
         var candidates = ImageCandidate.Build(sources, options.Quality).ToArray();
-        // Use a stable photo ID across markets, even when a different region publishes first.
-        var name = options.Market == "all" ? image.Identifier : $"{image.Market}_{image.Identifier}";
-        var stem = $"{image.DisplayDate}_{name}";
-        var labels = candidates.Select(candidate => candidate.Label).Distinct().ToArray();
-        if (!options.Overwrite && FindExisting(stem, sources, labels) is { } existing)
+        var stem = Stem(image);
+        if (!options.Overwrite && FindExisting(photo, candidates) is { } existing)
         {
             log?.Invoke($"  Already exists: {Path.GetFileName(existing)}");
             return new(DownloadStatus.Skipped, existing);
@@ -66,8 +63,19 @@ public sealed class WallpaperSaver(HttpClient http, DownloadOptions options, Act
         return new(DownloadStatus.Failed, null);
     }
 
-    private string? FindExisting(string stem, BingImage[] sources, string[] labels)
+    private string Stem(BingImage image)
     {
+        // Use a stable photo ID even when a different region publishes first.
+        var name = options.Market == "all" ? image.Identifier : $"{image.Market}_{image.Identifier}";
+        return $"{image.DisplayDate}_{name}";
+    }
+
+    internal string? FindExisting(Wallpaper photo, ImageCandidate[]? candidates = null)
+    {
+        var sources = photo.Sources;
+        var stem = Stem(photo.Primary);
+        candidates ??= ImageCandidate.Build(sources, options.Quality).ToArray();
+        var labels = candidates.Select(candidate => candidate.Label).Distinct().ToArray();
         // Older releases used the localized title. Only a matching JPEG of the
         // requested quality counts, never a sidecar or an unrelated resolution.
         var stems = new HashSet<string> { stem };

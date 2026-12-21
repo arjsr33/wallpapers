@@ -9,6 +9,8 @@ internal static class DailyService
     private static readonly string Config = Path.Combine(Root, "daily.json");
     private static readonly string Status = Path.Combine(Root, "last-check.json");
 
+    private static readonly DailyDesktop Desktop = new(Root, DesktopWallpaper.ApplyAsync);
+
     public static DailySettings? Load()
     {
         try
@@ -34,6 +36,7 @@ internal static class DailyService
             // Disable first. A stale login entry cannot start a download.
             File.Delete(Config);
             Register(null);
+            Desktop.Reset();
             return;
         }
 
@@ -46,6 +49,7 @@ internal static class DailyService
         try
         {
             StateFiles.Write(Status, "Waiting for the first check");
+            if (settings.SetDesktop && previous?.SetDesktop != true) Desktop.Reset();
             StateFiles.Write(Config, settings);
             using var process = Process.Start(new ProcessStartInfo(app)
             {
@@ -116,35 +120,84 @@ internal static class DailyService
                 bool Active() => !changed.Task.IsCompleted && Load() == settings;
                 if (!Active()) continue;
 
-                using var cancel = new CancellationTokenSource();
-                var now = DateTimeOffset.Now;
-                string report;
-                try
-                {
-                    var work = downloads.RunAsync(settings, now, cancel.Token, Active);
-                    if (await Task.WhenAny(work, changed.Task) != work) cancel.Cancel();
-                    report = await work;
-                }
-                catch (OperationCanceledException) when (!Active()) { continue; }
-                catch (Exception ex) { report = $"Check failed · {ex.Message}"; }
-                if (!Active()) continue;
-                StateFiles.Write(Status, $"{DateTime.Now:g} · {report}");
-
-                // Recheck the wall clock after suspend or a time zone change.
-                var next = now.AddHours(1);
-                while (Active() && DateTime.Today == now.Date)
-                {
-                    var wait = next - DateTimeOffset.Now;
-                    var midnight = now.Date.AddDays(1) - DateTime.Now;
-                    if (midnight < wait) wait = midnight;
-                    if (wait <= TimeSpan.Zero) break;
-                    if (wait > TimeSpan.FromMinutes(2)) wait = TimeSpan.FromMinutes(2);
-                    await Task.WhenAny(changed.Task, Task.Delay(wait));
-                }
+                await RunHourAsync(downloads, settings, changed.Task, Active);
             }
             return 0;
         }
         catch (IOException) { return 1; } // Includes a second worker competing for the same lease.
         catch (UnauthorizedAccessException) { return 1; }
+    }
+
+    private static async Task RunHourAsync(DailyDownloads downloads, DailySettings settings,
+        Task changed, Func<bool> active)
+    {
+        var start = DateTimeOffset.Now;
+        var refresh = start.AddHours(1);
+        bool Current() => active() && DateTime.Today == start.Date;
+
+        using var cancel = new CancellationTokenSource();
+        Task<string>? fetch = downloads.RunAsync(settings, start, cancel.Token, Current);
+        string? report = null;
+        string? displayError = null;
+        DateTimeOffset? rotate = start;
+        try
+        {
+            while (Current())
+            {
+                var now = DateTimeOffset.Now;
+                var writeStatus = false;
+                if (fetch is { IsCompleted: true })
+                {
+                    try { report = await fetch; }
+                    catch (OperationCanceledException) when (!Current()) { return; }
+                    catch (Exception ex) { report = $"Check failed · {ex.Message}"; }
+                    fetch = null;
+                    report = $"{DateTime.Now:g} · {report}";
+                    rotate = now; // New regional photos may be available.
+                    writeStatus = true;
+                }
+
+                // A slow feed must not pause rotation of photos already on disk.
+                if (rotate <= now)
+                {
+                    var previousError = displayError;
+                    try
+                    {
+                        rotate = await Desktop.UpdateAsync(settings, now, Current);
+                        displayError = null;
+                    }
+                    catch (Exception ex)
+                    {
+                        displayError = $" · Desktop update failed · {ex.Message}";
+                        rotate = now.AddMinutes(Math.Min(5, settings.RotationMinutes ?? 5));
+                    }
+                    writeStatus |= displayError != previousError;
+                }
+                if (!Current()) return;
+                if (writeStatus && report != null) StateFiles.Write(Status, report + displayError);
+
+                // Recheck the wall clock after suspend or a time zone change.
+                now = DateTimeOffset.Now;
+                var wake = rotate < refresh ? rotate.Value : refresh;
+                var wait = wake - now;
+                var midnight = start.Date.AddDays(1) - DateTime.Now;
+                if (midnight < wait) wait = midnight;
+                if (wait <= TimeSpan.Zero && now >= refresh) return;
+                if (wait <= TimeSpan.Zero) continue;
+                if (wait > TimeSpan.FromMinutes(2)) wait = TimeSpan.FromMinutes(2);
+                var delay = Task.Delay(wait, cancel.Token);
+                if (fetch == null) await Task.WhenAny(changed, delay);
+                else await Task.WhenAny(changed, delay, fetch);
+            }
+        }
+        finally
+        {
+            cancel.Cancel();
+            if (fetch != null)
+            {
+                try { await fetch; }
+                catch (Exception) when (cancel.IsCancellationRequested) { }
+            }
+        }
     }
 }
