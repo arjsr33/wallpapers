@@ -36,11 +36,16 @@ pub fn key(path: &Path) -> String {
     {
         let body = name[11..].trim_end_matches("_verified");
         if let Some((mut id, q)) = body.rsplit_once('_') {
-            if q == "UHD" || q == "4K" || q == "3840x2160" || bing::SIZES.contains(&q) {
+            if q == "Original"
+                || q == "UHD"
+                || q == "4K"
+                || q == "3840x2160"
+                || bing::SIZES.contains(&q)
+            {
                 if id.get(2..3) == Some("-") && id.get(5..6) == Some("_") {
                     id = &id[6..]
                 }
-                return format!("bing:{id}");
+                return crate::providers::photo_key(id);
             }
         }
     }
@@ -156,7 +161,7 @@ impl Ledger {
                     break;
                 }
                 if fs::symlink_metadata(&p.folder).is_ok_and(|d| d.is_dir())
-                    && r.path.extension().is_some_and(|e| e == "jpg")
+                    && r.path.extension().is_some_and(|e| e == "jpg" || e == "png")
                     && fs::symlink_metadata(&r.path).is_ok_and(|d| d.is_file())
                     && stamp(&r.path) == u128::from(r.modified)
                     && digest(&r.path)? == r.hash
@@ -172,12 +177,29 @@ impl Ledger {
             .retain(|r| r.day >= today() - chrono::Duration::days(8) || r.owned);
         Ok(n)
     }
-    pub fn sync(&mut self, p: &Plan, active: &dyn Fn() -> bool) -> Result<String> {
+    pub fn sync(&mut self, p: &Plan, active: &dyn Fn() -> bool) -> Result<(String, bool, i64)> {
         let picks = Picks::load();
         let expired = self.expire(p, &picks, active)?;
         self.save()?;
         let http = bing::client();
-        let c = bing::catalog(&http, None, 8, "all", false)?;
+        let status = crate::worker::status();
+        // Fetch missed dates on resume, and only today's feeds on a retry.
+        let from = bing::parse_date(&status.sync_day)
+            .ok()
+            .and_then(|d| d.succ_opt())
+            .unwrap_or(p.since)
+            .max(p.since);
+        let days = (1 + (today() - from).num_days()).clamp(1, 8) as usize;
+        let c = crate::providers::catalog(&http, None, days, "all", false, p.feeds)?;
+        let mut retry = c.retry;
+        let mut feed_due = if p.feeds.earth
+            && !c.photos.iter().any(|photo| {
+                photo.provider == crate::providers::Provider::Earth && photo.day == today()
+            }) {
+            crate::providers::earth_check(today(), now())
+        } else {
+            0
+        };
         let mut remaining = if let Some(mb) = p.cap_mib {
             Some(
                 (mb * 1024 * 1024)
@@ -192,7 +214,10 @@ impl Ledger {
             if !active() {
                 break;
             }
-            if photo.day < p.since
+            if photo
+                .dimensions
+                .is_some_and(|d| !bing::matches_size(&p.quality, d))
+                || photo.day < p.since
                 || photo.day > today()
                 || photo.day < today() - chrono::Duration::days(7)
                 || picks.hidden.contains(&photo.key())
@@ -244,8 +269,12 @@ impl Ledger {
                 Err(e) => {
                     issues.push(e.to_string());
                     if e.to_string().contains("limit") {
+                        // A full folder is not a transient download error.
+                        retry = false;
+                        feed_due = 0;
                         break;
                     }
+                    retry = true;
                 }
             }
         }
@@ -253,7 +282,11 @@ impl Ledger {
             .first()
             .map(|e| format!(" · {} issue(s) · {e}", issues.len()))
             .unwrap_or_default();
-        Ok(format!("{saved} saved · {expired} expired{extra}"))
+        Ok((
+            format!("{saved} saved · {expired} expired{extra}"),
+            retry,
+            feed_due,
+        ))
     }
 }
 
@@ -270,9 +303,14 @@ pub fn playlist(
             .records
             .iter()
             .filter(|r| {
-                r.day == day && r.path.parent() == Some(&plan.folder) && r.quality == plan.quality
+                r.day == day
+                    && plan
+                        .feeds
+                        .enabled(crate::providers::Provider::for_id(&r.id))
+                    && r.path.parent() == Some(&plan.folder)
+                    && r.quality == plan.quality
             })
-            .filter(|r| bing::verified(&r.path, &plan.quality).is_some())
+            .filter(|r| bing::verified_media(&r.path, &plan.quality).is_some())
             .map(|r| r.path.clone())
             .collect()
     } else {
@@ -387,7 +425,7 @@ struct Manual {
     older: Option<NaiveDate>,
 }
 use std::collections::BTreeSet;
-pub fn next_bing(
+pub fn next_photo(
     p: &Preferences,
     market: &str,
     start: NaiveDate,
@@ -397,19 +435,22 @@ pub fn next_bing(
     let http = bing::client();
     let picks = Picks::load();
     let mut state: Manual = get("next-v2.json");
-    if state.folder != p.folder || state.quality != p.resolution || state.market != market {
+    let filter = format!("{market}-{:?}", p.feeds);
+    if state.folder != p.folder || state.quality != p.resolution || state.market != filter {
         state = Manual {
             folder: p.folder.clone(),
             quality: p.resolution.clone(),
-            market: market.to_owned(),
+            market: filter,
             ..Default::default()
         };
     }
-    let cutoff = today() - chrono::Duration::days(7);
     let mut day = start;
-    for _ in 0..3 {
-        let live = day >= cutoff;
-        let collection = bing::catalog(&http, (!live).then_some(day), 8, market, false)?;
+    for _ in 0..8 {
+        let collection = crate::providers::catalog(&http, Some(day), 1, market, false, p.feeds)?;
+        ensure!(
+            collection.available > 0 || collection.errors.is_empty(),
+            "Cannot reach the selected sources"
+        );
         for photo in collection.photos {
             if photo.day > day
                 || state.shown.contains(&photo.id)
@@ -428,18 +469,17 @@ pub fn next_bing(
             let Ok(s) = save.run(&http, &photo, &|| true) else {
                 continue;
             };
-            if !live {
-                state.older = Some(day)
-            }
+            state.older = Some(day);
             state.shown.insert(photo.id.clone());
             put("next-v2.json", &state)?;
             return Ok((s.path, photo));
         }
-        day = if live {
-            state.older.unwrap_or(cutoff - chrono::Duration::days(1))
+        let prior = day.pred_opt().context("No earlier date")?;
+        day = if day == start {
+            state.older.unwrap_or(prior).min(prior)
         } else {
-            day.pred_opt().context("No earlier date")?
-        }
+            prior
+        };
     }
     anyhow::bail!("No more photos nearby. Try a different date or size.")
 }

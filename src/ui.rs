@@ -1,7 +1,9 @@
 use crate::{
     bing::{self, Photo, REGIONS},
     config::*,
-    library, platform, update, worker,
+    library, platform,
+    providers::{self, Feeds, Provider},
+    update, worker,
 };
 use anyhow::{Result, ensure};
 use chrono::{Datelike, Duration, NaiveDate};
@@ -32,13 +34,13 @@ pub fn open() -> Result<()> {
     let settings = SoftwareBackendAppConfiguration::new()
         .inner_size(Some(vec2(1060., 760.)))
         .min_inner_size(Some(vec2(850., 620.)))
-        .app_id(Some("bing-wallpapers".into()))
+        .app_id(Some("io.github.arjsr33.Wallpapers".into()))
         .icon(Some(Arc::new(IconData {
             width: img.width(),
             height: img.height(),
             rgba: img.into_raw(),
         })))
-        .title(Some("Bing Wallpapers".into()));
+        .title(Some("Wallpapers".into()));
     egui_software_backend::run_app_with_software_backend(settings, App::new)
         .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
@@ -48,7 +50,7 @@ fn texture(ctx: &Context, img: image::RgbaImage) -> TextureHandle {
     ctx.load_texture("photo", data, TextureOptions::LINEAR)
 }
 // Keep the original captions in JSON. The bundled font does not cover every
-// writing system, so use Bing's photo ID when a caption cannot be rendered.
+// writing system, so use the photo ID when a caption cannot be rendered.
 fn caption<'a>(ui: &Ui, p: &'a Photo) -> &'a str {
     if ui.fonts_mut(|fonts| fonts.has_glyphs(&FontId::proportional(14.), &p.title)) {
         &p.title
@@ -90,6 +92,73 @@ fn quality(q: &str) -> String {
         "original" => "Original".into(),
         other => other.replace("x", " × "),
     }
+}
+fn source_color(provider: Provider) -> Color {
+    match provider {
+        Provider::Bing => ACCENT,
+        Provider::Nasa => Color::from_rgb(146, 199, 255),
+        Provider::Earth => Color::from_rgb(176, 221, 150),
+        Provider::Wikimedia => Color::from_rgb(107, 217, 206),
+        Provider::Aapod => Color::from_rgb(204, 176, 255),
+    }
+}
+fn feeds_menu(ui: &mut Ui, feeds: &mut Feeds) -> bool {
+    let old = *feeds;
+    let active: Vec<_> = Provider::ALL
+        .into_iter()
+        .filter(|p| feeds.enabled(*p))
+        .collect();
+    let label = match active.as_slice() {
+        [p] => p.label().to_owned(),
+        v if v.len() == Provider::ALL.len() => "All sources".into(),
+        v => format!("{} sources", v.len()),
+    };
+    let id = ui.id().with("draft-sources");
+    let popup = ComboBox::from_id_salt("sources")
+        .width(126.)
+        .height(300.)
+        .selected_text(label)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let mut draft = ui.data_mut(|d| d.get_temp::<Feeds>(id)).unwrap_or(old);
+            ui.set_min_width(306.);
+            ui.horizontal(|ui| {
+                title(ui, "Photo sources");
+                if ui.small_button("All").clicked() {
+                    draft = Feeds::default();
+                }
+                if ui.small_button("Clear").clicked() {
+                    draft = Feeds::bing_only();
+                    draft.bing = false;
+                }
+            });
+            ui.separator();
+            for p in Provider::ALL {
+                let mut enabled = draft.enabled(p);
+                if ui
+                    .checkbox(
+                        &mut enabled,
+                        RichText::new(p.description()).color(source_color(p)),
+                    )
+                    .changed()
+                {
+                    draft.set(p, enabled);
+                }
+            }
+            ui.separator();
+            if ui
+                .add_enabled(draft.any(), Button::new("Apply sources"))
+                .clicked()
+            {
+                *feeds = draft;
+                ui.close();
+            }
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        });
+    if popup.inner.is_none() {
+        ui.data_mut(|d| d.remove::<Feeds>(id));
+    }
+    old != *feeds
 }
 fn source(ui: &mut Ui, id: &str, s: &mut Source) {
     ComboBox::from_id_salt(id)
@@ -236,13 +305,15 @@ impl App {
         self.errors.clear();
         let day = self.day;
         let market = REGIONS[self.region].0;
-        self.task("Checking Bing regions…", move || {
-            Ok(Event::Catalog(bing::catalog(
+        let feeds = self.prefs.feeds;
+        self.task("Checking photo sources…", move || {
+            Ok(Event::Catalog(providers::catalog(
                 &bing::client(),
                 Some(day),
                 1,
                 market,
                 false,
+                feeds,
             )?))
         });
     }
@@ -256,7 +327,12 @@ impl App {
                 Ok(Event::Message(s)) => self.message = s,
                 Ok(Event::Catalog(c)) => {
                     self.coverage = format!("{} / {} feeds", c.available, c.count);
-                    self.errors = c.errors.join("\n");
+                    self.errors = c
+                        .errors
+                        .into_iter()
+                        .chain(c.notes)
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     self.photos = c.photos;
                     self.images = vec![None; self.photos.len()];
                     self.selected = self
@@ -266,7 +342,7 @@ impl App {
                         .collect();
                     if self.photos.is_empty() {
                         self.message = if self.errors.is_empty() {
-                            "No photos found. Try another date or region.".into()
+                            "No photos found. Try another date or source.".into()
                         } else {
                             self.errors.clone()
                         };
@@ -445,15 +521,22 @@ impl App {
                 if ui.button("Today").clicked() {
                     self.day = today();
                 }
-                ComboBox::from_id_salt("region")
-                    .width(149.)
-                    .selected_text(REGIONS[self.region].1)
-                    .show_ui(ui, |ui| {
-                        for (i, (_, name)) in REGIONS.iter().enumerate() {
-                            ui.selectable_value(&mut self.region, i, *name);
-                        }
-                    });
-                if ui.button("Refresh").clicked() || original != (self.day, self.region) {
+                let changed = feeds_menu(ui, &mut self.prefs.feeds);
+                if changed {
+                    self.remember();
+                }
+                if self.prefs.feeds.bing {
+                    ComboBox::from_id_salt("region")
+                        .width(127.)
+                        .selected_text(REGIONS[self.region].1)
+                        .show_ui(ui, |ui| {
+                            for (i, (_, name)) in REGIONS.iter().enumerate() {
+                                ui.selectable_value(&mut self.region, i, *name);
+                            }
+                        });
+                }
+                if ui.button("Refresh").clicked() || changed || original != (self.day, self.region)
+                {
                     self.refresh();
                 }
             });
@@ -493,14 +576,14 @@ impl App {
                         for (i, p) in self.photos.iter().enumerate() {
                             let current = i == self.focus;
                             let (rect, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 79.),
+                                vec2(ui.available_width(), 65.),
                                 Sense::hover(),
                             );
                             ui.painter()
                                 .rect_filled(rect, 9, if current { RAISED } else { CARD });
                             if current {
                                 ui.painter().rect_filled(
-                                    Rect::from_min_size(rect.min + vec2(0., 10.), vec2(3., 59.)),
+                                    Rect::from_min_size(rect.min + vec2(0., 10.), vec2(3., 45.)),
                                     2,
                                     ACCENT,
                                 );
@@ -516,28 +599,31 @@ impl App {
                             );
                             if let Some(t) = &self.images[i] {
                                 Image::new(t)
+                                    .uv({
+                                        let ratio = t.aspect_ratio() / tile.aspect_ratio();
+                                        Rect::from_center_size(
+                                            pos2(0.5, 0.5),
+                                            vec2((1. / ratio).min(1.), ratio.min(1.)),
+                                        )
+                                    })
                                     .fit_to_exact_size(tile.size())
                                     .corner_radius(6)
                                     .paint_at(ui, tile);
                             }
                             let label = Rect::from_min_max(
-                                rect.min + vec2(124., 6.),
-                                rect.max - vec2(3., 29.),
+                                rect.min + vec2(124., 4.),
+                                rect.max - vec2(3., 28.),
                             );
                             ui.place(
                                 label,
                                 Label::new(RichText::new(caption(ui, p)).size(14.)).truncate(),
                             );
                             ui.painter().text(
-                                rect.min + vec2(124., 54.),
+                                rect.min + vec2(124., 45.),
                                 Align2::LEFT_CENTER,
-                                if p.regions.len() == 1 {
-                                    p.regions[0].clone()
-                                } else {
-                                    format!("{} regions", p.regions.len())
-                                },
+                                p.source_label(),
                                 FontId::proportional(13.),
-                                if current { ACCENT } else { MUTED },
+                                source_color(p.provider),
                             );
                             if ui
                                 .interact(
@@ -548,7 +634,7 @@ impl App {
                                 .on_hover_text(format!(
                                     "{}\n{}",
                                     caption(ui, p),
-                                    p.regions.join(", ")
+                                    p.provider.description()
                                 ))
                                 .clicked()
                             {
@@ -592,15 +678,34 @@ impl App {
                         Label::new(RichText::new(credit(ui, &p)).size(14.).color(MUTED)).truncate(),
                     )
                     .on_hover_text(credit(ui, &p));
-                    ui.add(
-                        Label::new(
-                            RichText::new(p.regions.join("   ·   "))
-                                .color(ACCENT)
-                                .size(13.),
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(p.provider.label())
+                                .color(source_color(p.provider))
+                                .strong()
+                                .size(14.),
                         )
-                        .truncate(),
-                    )
-                    .on_hover_text(p.regions.join(", "));
+                        .on_hover_text(p.provider.description());
+                        if let Some((w, h)) = p.dimensions {
+                            note(ui, format!("{w} × {h}"));
+                        }
+                        if !p.page.is_empty()
+                            && ui.link("Source & credits").on_hover_text(&p.page).clicked()
+                        {
+                            self.show(platform::open_page(&p.page), "Opened source page");
+                        }
+                        if !p.regions.is_empty() {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(p.regions.join("   ·   "))
+                                        .color(MUTED)
+                                        .size(13.),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(p.regions.join(", "));
+                        }
+                    });
                 }
             });
         });
@@ -612,7 +717,7 @@ impl App {
                     self.pick(false);
                 }
                 let old = self.prefs.folder.clone();
-                edit_path(ui, &mut self.prefs.folder, (w - 718.).max(135.));
+                edit_path(ui, &mut self.prefs.folder, (w - 751.).max(100.));
                 if old != self.prefs.folder {
                     self.remember();
                 }
@@ -654,14 +759,14 @@ impl App {
                 ui.add_enabled_ui(idle, |ui| {
                     if ui
                         .button("Next wallpaper")
-                        .on_hover_text("Save and set the next Bing photo")
+                        .on_hover_text("Save and set the next photo from the chosen sources")
                         .clicked()
                     {
                         let prefs = self.prefs.clone();
                         let m = REGIONS[self.region].0;
                         let d = self.day;
                         self.task("Looking for the next wallpaper…", move || {
-                            let (path, _) = library::next_bing(&prefs, m, d)?;
+                            let (path, _) = library::next_photo(&prefs, m, d)?;
                             platform::apply(std::slice::from_ref(&path))?;
                             Ok(Event::Message(format!("Showing {}", path.display())))
                         });
@@ -678,7 +783,7 @@ impl App {
     fn daily(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             title(ui, "Daily downloads");
-            ui.checkbox(&mut self.plan.enabled, "Run in the background at sign-in");
+            ui.checkbox(&mut self.plan.enabled, "Schedule daily downloads");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, "Save changes").clicked() {
                     let result = self.plan.save();
@@ -698,7 +803,7 @@ impl App {
         });
         note(
             ui,
-            "When enabled, the helper checks at sign-in, midnight and hourly for late regional photos. Turning it off keeps your files.",
+            "The system starts each job when due. Close the picker and leave the tray off for zero idle app memory.",
         );
         ui.add_space(4.);
         ScrollArea::vertical().id_salt("daily").show(ui,|ui|{
@@ -709,12 +814,16 @@ impl App {
                         ui.horizontal(|ui|{
                             title(ui,"Save daily photos");
                             if ui.button("Use picker settings").clicked(){
-                                self.plan.folder=self.prefs.folder.clone();self.plan.quality=self.prefs.resolution.clone();
+                                self.plan.folder=self.prefs.folder.clone();self.plan.quality=self.prefs.resolution.clone();self.plan.feeds=self.prefs.feeds;
                             }
                             if ui.add_enabled(self.busy.is_none(),Button::new("Choose folder…")).clicked(){self.pick(true);}
                             ComboBox::from_id_salt("daily-size").selected_text(quality(&self.plan.quality)).width(140.).show_ui(ui,|ui|{
                                 for q in ["4k","highest","original"].into_iter().chain(bing::SIZES){ui.selectable_value(&mut self.plan.quality,q.to_string(),quality(q));}
                             });
+                        });
+                        ui.horizontal(|ui|{
+                            feeds_menu(ui,&mut self.plan.feeds);
+                            note(ui,"Best available saves original photos and prefers 4K for Bing.");
                         });
                         edit_path(ui,&mut self.plan.folder,ui.available_width()-12.);
                     });
@@ -777,7 +886,7 @@ impl App {
                         title(ui,"Background options");
                         ui.horizontal_wrapped(|ui|{
                             ui.checkbox(&mut p.battery,"Pause on battery");
-                            ui.checkbox(&mut p.tray,"Show tray controls");
+                            ui.checkbox(&mut p.tray,"Keep tray icon running").on_hover_text("The optional tray stays in memory between scheduled jobs.");
                             ui.checkbox(&mut p.auto_update,"Download verified app updates daily");
                         });
                     });
@@ -889,6 +998,18 @@ impl App {
                     }
                 });
                 let status=worker::status();
+                if Plan::load().is_some() && !worker::paused(){
+                    if let Ok(error)=std::fs::read_to_string(root().join("schedule-error.txt")){
+                        ui.colored_label(ACCENT,error);
+                    }else if platform::worker_ram("task.pid").is_some(){
+                        note(ui,"A scheduled job is running");
+                    }else if let Some(w)=crate::schedule::pending() && w.at>=now()-60 {
+                        let next=chrono::DateTime::from_timestamp(w.at,0).unwrap_or_default().with_timezone(&chrono::Local);
+                        note(ui,format!("Next scheduled job   ·   {}",next.format("%a, %d %b %H:%M:%S")));
+                    }else{
+                        note(ui,"No upcoming job found. Save Daily settings to restart scheduling.");
+                    }
+                }
                 if status.checked!=0{
                     let time=chrono::DateTime::from_timestamp(status.checked,0).unwrap_or_default().with_timezone(&chrono::Local);
                     note(ui,format!("Last check {}   ·   {}",time.format("%d %b %H:%M"),status.message));
@@ -901,7 +1022,7 @@ impl App {
                 Grid::new("memory").num_columns(3).min_col_width(150.).show(ui,|ui|{
                     for label in ["Process","RAM now","Peak"]{note(ui,label);}ui.end_row();
                     let mut total=0;
-                    for (label,measurement) in [("Picker",platform::ram(std::process::id())),("Timer",platform::worker_ram("timer.pid")),("Tray",platform::worker_ram("tray.pid")),("Active task",platform::worker_ram("task.pid"))]{
+                    for (label,measurement) in [("Picker",platform::ram(std::process::id())),("Tray",platform::worker_ram("tray.pid")),("Active task",platform::worker_ram("task.pid"))]{
                         ui.label(label);
                         if let Some((rss,peak))=measurement{total+=rss;ui.label(platform::mib(rss));ui.label(platform::mib(peak));}
                         else{note(ui,"Inactive");ui.label("—");}
@@ -909,12 +1030,12 @@ impl App {
                     }
                     ui.strong("Total now");ui.colored_label(ACCENT,platform::mib(total));ui.end_row();
                 });
-                note(ui,"Resident memory for running processes. Shared pages can be counted more than once.");
+                note(ui,"The scheduler uses no idle app process. Shared memory can appear in multiple rows.");
             });
             card().show(ui,|ui|{
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui|{
-                    title(ui,&format!("Bing Wallpapers  {}",update::VERSION));
+                    title(ui,&format!("Wallpapers  {}",update::VERSION));
                     if ui.add_enabled(self.busy.is_none(),Button::new("Check and download update")).clicked(){
                         self.task("Checking GitHub…",||Ok(Event::Message(update::run()?)));
                     }
@@ -1001,7 +1122,7 @@ impl App {
                             "No common size could be verified. Try again or select fewer photos.",
                         );
                     } else {
-                        note(ui, "Verified for every selected photo");
+                        note(ui, "Best available keeps each source’s native resolution.");
                         Grid::new("sizes").show(ui, |ui| {
                             for (i, q) in sizes.iter().enumerate() {
                                 if ui
@@ -1037,7 +1158,7 @@ impl egui_software_backend::App for App {
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(Image::new(&self.logo).fit_to_exact_size(vec2(39., 39.)));
-                    ui.label(RichText::new("Bing Wallpapers").strong().size(24.));
+                    ui.label(RichText::new("Wallpapers").strong().size(24.));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         for (page, label) in [
                             (Page::System, "System"),

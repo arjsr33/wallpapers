@@ -3,7 +3,7 @@ use crate::{config::*, library::digest};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-const PROJECT: &str = "arjsr33/bing-wallpapers";
+const PROJECT: &str = "arjsr33/wallpapers";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Deserialize)]
 struct Release {
@@ -51,11 +51,11 @@ fn check() -> Result<Update> {
     }
     let exe = std::env::current_exe()?;
     let name = if cfg!(windows) {
-        "BingWallpapers.exe".to_owned()
-    } else if exe == std::path::Path::new("/usr/bin/bing-wallpapers") {
-        format!("bing-wallpapers_{version}_amd64.deb")
+        "Wallpapers.exe".to_owned()
+    } else if exe == std::path::Path::new("/usr/bin/wallpapers") {
+        format!("wallpapers_{version}_amd64.deb")
     } else {
-        "BingWallpapers-linux-x64.tar.gz".to_owned()
+        "Wallpapers-linux-x64.tar.gz".to_owned()
     };
     let asset = release
         .assets

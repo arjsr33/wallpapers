@@ -22,6 +22,7 @@ fn legacy_settings_and_bounds() {
     }))
     .unwrap();
     assert!(p.valid() && p.enabled && p.set_desktop && !p.scheduled && !p.tray);
+    assert_eq!(p.feeds, providers::Feeds::bing_only());
     assert_eq!(p.order, Order::Shuffle);
     assert_eq!(p.source_at(6), Source::Month);
     p.rotation_minutes = Some(0);
@@ -73,6 +74,9 @@ fn jpeg_validation_and_existing_files() {
     assert_eq!(bing::verified(&file, "4k"), None);
     assert_eq!(key(&file), "bing:Beach");
     let photo = bing::Photo {
+        provider: providers::Provider::Bing,
+        page: String::new(),
+        dimensions: None,
         day: bing::parse_date("2025-03-01").unwrap(),
         id: "Beach".into(),
         regions: vec!["en-US".into()],
@@ -198,4 +202,78 @@ fn cleanup_preserves_unowned_changed_and_starred_images() {
 fn process_ram() {
     let (current, peak) = platform::ram(std::process::id()).unwrap();
     assert!(current > 0 && peak >= current);
+}
+
+#[test]
+fn rotation_sleeps_until_more_daily_photos_arrive() {
+    let temp = tempfile::tempdir().unwrap();
+    let plan = Plan {
+        folder: temp.path().to_owned(),
+        set_desktop: true,
+        rotation_minutes: Some(5),
+        quality: "1920x1080".into(),
+        ..Default::default()
+    };
+    let mut ledger = Ledger::default();
+    let mut picks = Picks::default();
+    for n in 1..=2 {
+        let path = plan
+            .folder
+            .join(format!("{}_Photo{n}_1920x1080.jpg", today()));
+        if n == 1 {
+            image::RgbImage::new(1920, 1080).save(&path).unwrap();
+        } else {
+            fs::copy(&ledger.records[0].path, &path).unwrap();
+        }
+        ledger.records.push(Record {
+            path,
+            quality: plan.quality.clone(),
+            day: today(),
+            ..Default::default()
+        });
+        assert_eq!(
+            worker::next_rotation(&plan, 11, &ledger, &picks, 100, 110).unwrap(),
+            if n == 1 { 0 } else { 400 }
+        );
+    }
+    picks.hidden.insert(key(&ledger.records[0].path));
+    assert_eq!(
+        worker::next_rotation(&plan, 11, &ledger, &picks, 100, 110).unwrap(),
+        0
+    );
+}
+
+#[test]
+fn provider_choices_and_file_identity() {
+    use providers::{Feeds, Provider};
+    let feeds = Feeds::parse("earth,nasa,commons").unwrap();
+    assert!(!feeds.bing && !feeds.aapod && feeds.earth && feeds.nasa && feeds.wikimedia);
+    assert!(Feeds::parse("unknown").is_err());
+    assert_eq!(Provider::ALL.len(), 5);
+    assert!(Provider::ALL.iter().all(|p| Feeds::default().enabled(*p)));
+    assert_eq!(
+        key(Path::new("2026-12-21_NASA-20261221_Original.jpg")),
+        "nasa:NASA-20261221"
+    );
+    assert_eq!(
+        key(Path::new(
+            "2026-12-21_Wikimedia-20261221_Original_verified.png"
+        )),
+        "wikimedia:Wikimedia-20261221"
+    );
+}
+#[test]
+fn png_originals_are_checked_and_do_not_pass_as_jpeg() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("2026-12-21_NASA-20261221_Original.png");
+    image::RgbImage::from_fn(600, 400, |x, y| {
+        image::Rgb([(x * y) as u8, x as u8, y as u8])
+    })
+    .save(&f)
+    .unwrap();
+    assert_eq!(bing::verified_media(&f, "highest"), Some((600, 400)));
+    assert!(bing::verified(&f, "highest").is_none() && bing::verified_media(&f, "4k").is_none());
+    let file = fs::OpenOptions::new().write(true).open(&f).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    assert!(bing::verified_media(&f, "original").is_none());
 }

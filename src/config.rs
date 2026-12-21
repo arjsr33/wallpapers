@@ -1,3 +1,4 @@
+use crate::{platform, schedule, worker};
 use anyhow::{Context, Result, ensure};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -73,6 +74,7 @@ pub fn stamp(path: &Path) -> u128 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
+    pub feeds: crate::providers::Feeds,
     pub folder: PathBuf,
     pub resolution: String,
     pub save_metadata: bool,
@@ -80,8 +82,9 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            folder: home().join("Pictures/Bing Wallpapers"),
-            resolution: "4k".into(),
+            feeds: Default::default(),
+            folder: home().join("Pictures/Wallpapers"),
+            resolution: "highest".into(),
             save_metadata: false,
         }
     }
@@ -89,6 +92,9 @@ impl Default for Preferences {
 impl Preferences {
     pub fn load() -> Self {
         let mut p: Self = get("preferences.json");
+        if !p.feeds.any() {
+            p.feeds = Default::default();
+        }
         if !p.folder.is_absolute() {
             p.folder = Self::default().folder;
         }
@@ -119,7 +125,7 @@ impl Source {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Today => "Today's Bing photos",
+            Self::Today => "Today’s photos",
             Self::Week => "Last 7 days",
             Self::Month => "Last 30 days",
             Self::Custom => "Custom range",
@@ -138,6 +144,9 @@ pub enum Order {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Plan {
+    // Preserve existing consent when loading a Bing-only schedule from 2.0.
+    #[serde(default = "crate::providers::Feeds::bing_only")]
+    pub feeds: crate::providers::Feeds,
     pub enabled: bool,
     pub folder: PathBuf,
     pub quality: String,
@@ -166,6 +175,7 @@ impl Default for Plan {
 impl Plan {
     pub fn for_prefs(p: &Preferences) -> Self {
         Self {
+            feeds: p.feeds,
             enabled: false,
             folder: p.folder.clone(),
             quality: p.resolution.clone(),
@@ -189,6 +199,7 @@ impl Plan {
     }
     pub fn valid(&self) -> bool {
         self.folder.is_absolute()
+            && self.feeds.any()
             && crate::bing::quality_ok(&self.quality)
             && (1..=3650).contains(&self.custom_days)
             && self
@@ -216,33 +227,48 @@ impl Plan {
         }
     }
     pub fn save(&mut self) -> Result<()> {
-        if self.enabled {
-            ensure!(self.valid(), "Check the folder, hours, size and intervals.");
-            fs::create_dir_all(&self.folder)?;
-            if Self::load().is_none() {
-                self.since = today();
-            }
-            crate::platform::autostart(true)?;
-            let old = Self::load();
-            let result =
-                put("daily.json", self).and_then(|_| crate::platform::launch("--background"));
-            if result.is_err() {
-                if let Some(old) = old {
-                    let _ = put("daily.json", &old);
-                } else {
-                    let _ = fs::remove_file(root().join("daily.json"));
-                    let _ = crate::platform::autostart(false);
-                }
-            }
-            result
-        } else {
-            let f = root().join("daily.json");
-            if f.exists() {
-                fs::remove_file(f)?;
-                crate::platform::autostart(false)?;
-            }
-            Ok(())
+        let path = root().join("daily.json");
+        if !self.enabled && !path.exists() && schedule::pending().is_none() {
+            return Ok(());
         }
+        let _guard = schedule::guard()?;
+        if !self.enabled {
+            if path.exists() {
+                fs::remove_file(&path)?;
+            }
+            let _ = fs::remove_file(root().join("paused"));
+            let startup = platform::autostart(false);
+            schedule::clear()?;
+            return startup;
+        }
+
+        ensure!(self.valid(), "Check the folder, hours, size and intervals.");
+        fs::create_dir_all(&self.folder)?;
+        let old = Self::load();
+        if old.is_none() {
+            self.since = today();
+        }
+        platform::autostart(true)?;
+        let result = put("daily.json", self).and_then(|_| {
+            if worker::paused() {
+                schedule::clear()
+            } else {
+                schedule::arm(now())
+            }
+        });
+        if let Err(error) = result {
+            if let Some(previous) = old {
+                put("daily.json", &previous)?;
+            } else {
+                let _ = fs::remove_file(&path);
+                let _ = platform::autostart(false);
+            }
+            return Err(error);
+        }
+        if self.tray {
+            worker::start_tray()?;
+        }
+        Ok(())
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]

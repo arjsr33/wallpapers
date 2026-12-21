@@ -209,7 +209,7 @@ unsafe extern "system" fn event(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
 pub fn tray() -> Result<()> {
     unsafe {
         let instance = GetModuleHandleW(null());
-        let class = wide("BingWallpapersTray");
+        let class = wide("WallpapersTray");
         let wc = WNDCLASSW {
             lpszClassName: class.as_ptr(),
             hInstance: instance,
@@ -241,17 +241,23 @@ pub fn tray() -> Result<()> {
             hIcon: LoadIconW(instance, 1usize as _),
             ..Default::default()
         };
-        let name = wide("Bing Wallpapers");
+        let name = wide("Wallpapers");
         data.szTip[..name.len()].copy_from_slice(&name);
         ensure!(
             Shell_NotifyIconW(NIM_ADD, &data) != 0,
             "Cannot add tray icon"
         );
+        let timer = SetTimer(hwnd, 1, 3000, None);
+        ensure!(timer != 0, "Cannot monitor tray preferences");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER && !Plan::load().is_some_and(|p| p.tray) {
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        KillTimer(hwnd, timer);
         Shell_NotifyIconW(NIM_DELETE, &data);
     }
     Ok(())

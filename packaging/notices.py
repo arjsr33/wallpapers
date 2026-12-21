@@ -30,7 +30,7 @@ def licenses(folder):
 
 
 texts = {}
-lines = ["Bing Wallpapers 2.0.0", "Third-party components and license notices", ""]
+lines = ["Wallpapers 2.1.0", "Third-party components and license notices", ""]
 for package in packages():
     folder = Path(package["manifest_path"]).parent
     license_ids = []

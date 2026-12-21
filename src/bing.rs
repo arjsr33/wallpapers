@@ -1,4 +1,5 @@
 use crate::config::{today, write};
+use crate::providers::Provider;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Duration, NaiveDate as Date, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -82,7 +83,7 @@ pub fn matches_size(q: &str, (w, h): (u32, u32)) -> bool {
 }
 pub fn client() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .user_agent("BingWallpapers/2.0")
+        .user_agent("Wallpapers/2.1 (https://github.com/arjsr33/wallpapers)")
         .timeout(Timeout::from_secs(25))
         .timeout_connect(Timeout::from_secs(8))
         .redirects(5)
@@ -90,6 +91,9 @@ pub fn client() -> ureq::Agent {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Photo {
+    pub provider: Provider,
+    pub page: String,
+    pub dimensions: Option<(u32, u32)>,
     pub day: Date,
     pub id: String,
     pub title: String,
@@ -98,11 +102,28 @@ pub struct Photo {
     pub assets: Vec<String>,
 }
 impl Photo {
+    pub fn source_label(&self) -> String {
+        match self.provider {
+            Provider::Bing => format!(
+                "Bing · {}",
+                if self.regions.len() == 1 {
+                    self.regions[0].clone()
+                } else {
+                    format!("{} regions", self.regions.len())
+                }
+            ),
+            other => other.label().to_owned(),
+        }
+    }
     pub fn url(&self, label: &str) -> String {
-        url(&self.assets[0], label)
+        if self.provider == Provider::Bing {
+            url(&self.assets[0], label)
+        } else {
+            self.assets[0].clone()
+        }
     }
     pub fn key(&self) -> String {
-        format!("bing:{}", self.id)
+        crate::providers::photo_key(&self.id)
     }
 }
 fn url(asset: &str, label: &str) -> String {
@@ -189,6 +210,9 @@ fn convert(e: Entry, region: &str, include: bool) -> Option<Photo> {
         .filter(|v| !v.trim().is_empty() && v != "Info")
         .unwrap_or_else(|| id.clone());
     Some(Photo {
+        provider: Provider::Bing,
+        page: String::new(),
+        dimensions: None,
         day,
         id,
         title,
@@ -257,8 +281,10 @@ fn market(
 pub struct Collection {
     pub photos: Vec<Photo>,
     pub errors: Vec<String>,
+    pub notes: Vec<String>,
     pub count: usize,
     pub available: usize,
+    pub retry: bool,
 }
 impl Collection {
     fn insert(&mut self, p: Photo) {
@@ -335,19 +361,34 @@ pub fn catalog(
     result.photos.sort_by_key(|p| std::cmp::Reverse(p.day));
     Ok(result)
 }
-fn jpeg_header(r: impl Read) -> Option<(u32, u32)> {
-    image::ImageReader::with_format(
-        std::io::Cursor::new({
-            let mut b = Vec::new();
-            r.take(65536).read_to_end(&mut b).ok()?;
-            b
-        }),
-        image::ImageFormat::Jpeg,
-    )
+fn image_header(r: impl Read) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new({
+        let mut b = Vec::new();
+        r.take(65536).read_to_end(&mut b).ok()?;
+        b
+    }))
+    .with_guessed_format()
+    .ok()?
     .into_dimensions()
     .ok()
 }
+pub fn probe(http: &ureq::Agent, src: &str) -> Option<(u32, u32)> {
+    let response = http
+        .get(src)
+        .set("Accept", "image/jpeg,image/png")
+        .set("Range", "bytes=0-65535")
+        .timeout(Timeout::from_secs(8))
+        .call()
+        .ok()?;
+    image_header(response.into_reader())
+}
 pub fn verified(path: &Path, q: &str) -> Option<(u32, u32)> {
+    verify_format(path, q, false)
+}
+pub fn verified_media(path: &Path, q: &str) -> Option<(u32, u32)> {
+    verify_format(path, q, path.extension().is_some_and(|ext| ext == "png"))
+}
+fn verify_format(path: &Path, q: &str, png: bool) -> Option<(u32, u32)> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }
@@ -355,17 +396,37 @@ pub fn verified(path: &Path, q: &str) -> Option<(u32, u32)> {
     if f.metadata().ok()?.len() < 10000 {
         return None;
     }
-    f.seek(SeekFrom::End(-2)).ok()?;
-    let mut end = [0; 2];
-    f.read_exact(&mut end).ok()?;
-    if end != [255, 217] {
+    let (magic, end): (&[u8], &[u8]) = if png {
+        (b"\x89PNG\r\n\x1a\n", b"\0\0\0\0IEND\xaeB\x60\x82")
+    } else {
+        (b"\xff\xd8", b"\xff\xd9")
+    };
+    let mut buffer = [0; 12];
+    f.read_exact(&mut buffer[..magic.len()]).ok()?;
+    if &buffer[..magic.len()] != magic {
+        return None;
+    }
+    f.seek(SeekFrom::End(-(end.len() as i64))).ok()?;
+    f.read_exact(&mut buffer[..end.len()]).ok()?;
+    if &buffer[..end.len()] != end {
         return None;
     }
     f.rewind().ok()?;
-    jpeg_header(f).filter(|&size| matches_size(q, size))
+    image_header(f).filter(|&size| matches_size(q, size))
 }
 pub fn sizes(http: &ureq::Agent, photos: &[Photo]) -> Vec<String> {
-    let mut ret = vec![];
+    let mut ret = vec!["highest".to_owned()];
+    if photos.iter().any(|p| p.provider != Provider::Bing) {
+        ret.push("original".into());
+        if photos.iter().all(|p| {
+            p.dimensions
+                .or_else(|| probe(http, &p.url("UHD")))
+                .is_some_and(|size| matches_size("4k", size))
+        }) {
+            ret.push("4k".into());
+        }
+        return ret;
+    }
     let choices = std::iter::once("UHD").chain(SIZES).collect::<Vec<_>>();
     for batch in choices.chunks(5) {
         std::thread::scope(|scope| {
@@ -381,7 +442,7 @@ pub fn sizes(http: &ureq::Agent, photos: &[Photo]) -> Vec<String> {
                                 .set("Range", "bytes=0-16383")
                                 .call()
                                 .ok()?;
-                            let size = jpeg_header(r.into_reader())?;
+                            let size = image_header(r.into_reader())?;
                             if q == "4k" && !matches_size(q, size) {
                                 q = "original";
                             }
@@ -403,14 +464,28 @@ pub fn sizes(http: &ureq::Agent, photos: &[Photo]) -> Vec<String> {
     ret
 }
 pub fn preview(http: &ureq::Agent, p: &Photo) -> Result<image::RgbaImage> {
-    for a in p.assets.iter().take(3) {
-        if let Ok(response) = http.get(&url(a, "1366x768")).call() {
+    let sources: Vec<_> = if p.provider == Provider::Bing {
+        p.assets
+            .iter()
+            .take(3)
+            .map(|a| url(a, "1366x768"))
+            .collect()
+    } else {
+        p.assets.iter().skip(1).cloned().collect()
+    };
+    for src in sources {
+        if let Ok(response) = http.get(&src).set("Accept", "image/jpeg,image/png").call() {
             let mut b = Vec::new();
             response
                 .into_reader()
                 .take(6 * 1024 * 1024)
                 .read_to_end(&mut b)?;
-            if let Ok(img) = image::load_from_memory_with_format(&b, image::ImageFormat::Jpeg) {
+            if image::ImageReader::new(std::io::Cursor::new(&b))
+                .with_guessed_format()?
+                .into_dimensions()
+                .is_ok_and(|(w, h)| u64::from(w) * u64::from(h) <= 5_000_000)
+                && let Ok(img) = image::load_from_memory(&b)
+            {
                 return Ok(img.thumbnail(1000, 565).into_rgba8());
             }
         }
@@ -433,13 +508,33 @@ impl Save<'_> {
     pub fn run(&self, http: &ureq::Agent, p: &Photo, active: &dyn Fn() -> bool) -> Result<Saved> {
         ensure!(quality_ok(self.quality), "Unsupported size");
         fs::create_dir_all(self.folder)?;
-        let name = if self.regional {
+        let direct = p.provider != Provider::Bing;
+        if direct && let Some(size) = p.dimensions {
+            ensure!(
+                matches_size(self.quality, size),
+                "{} offers {} × {}. Choose Best available to save its original.",
+                p.provider.label(),
+                size.0,
+                size.1
+            );
+        }
+        let png = direct
+            && p.assets[0]
+                .split('?')
+                .next()
+                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".png"));
+        let ext = if png { "png" } else { "jpg" };
+        let name = if self.regional && !direct {
             format!("{}_{}", p.regions[0], p.id)
         } else {
             p.id.clone()
         };
         let stem = format!("{}_{name}", p.day);
-        let variants = labels(self.quality);
+        let variants = if direct {
+            vec!["Original"]
+        } else {
+            labels(self.quality)
+        };
         if !self.overwrite {
             let mut stems = vec![stem.clone()];
             for m in &p.regions {
@@ -454,9 +549,9 @@ impl Save<'_> {
             }
             for n in stems {
                 for label in &variants {
-                    for suffix in [".jpg", "_verified.jpg"] {
-                        let path = self.folder.join(format!("{n}_{label}{suffix}"));
-                        if verified(&path, self.quality).is_some() {
+                    for suffix in ["", "_verified"] {
+                        let path = self.folder.join(format!("{n}_{label}{suffix}.{ext}"));
+                        if verified_media(&path, self.quality).is_some() {
                             return Ok(Saved { path, new: false });
                         }
                     }
@@ -464,17 +559,21 @@ impl Save<'_> {
             }
         }
         for label in variants {
-            let mut path = self.folder.join(format!("{stem}_{label}.jpg"));
+            let mut path = self.folder.join(format!("{stem}_{label}.{ext}"));
             if !self.overwrite && path.exists() {
-                path = self.folder.join(format!("{stem}_{label}_verified.jpg"));
+                path = self.folder.join(format!("{stem}_{label}_verified.{ext}"));
                 if path.exists() {
                     continue;
                 }
             }
-            for a in &p.assets {
+            for a in if direct { &p.assets[..1] } else { &p.assets } {
                 ensure!(active(), "Cancelled");
-                let source = url(a, label);
-                let Ok(response) = http.get(&source).call() else {
+                let source = if direct { a.clone() } else { url(a, label) };
+                let Ok(response) = http
+                    .get(&source)
+                    .set("Accept", if png { "image/png" } else { "image/jpeg" })
+                    .call()
+                else {
                     continue;
                 };
                 if !response
@@ -492,7 +591,7 @@ impl Save<'_> {
                     continue;
                 };
                 temp.flush()?;
-                let Some((width, height)) = verified(temp.path(), self.quality) else {
+                let Some((width, height)) = verify_format(temp.path(), self.quality, png) else {
                     continue;
                 };
                 ensure!(
@@ -508,7 +607,7 @@ impl Save<'_> {
                 if self.metadata {
                     let side = path.with_extension("json");
                     if self.overwrite || !side.exists() {
-                        let data = serde_json::json!({"DownloadedAtUtc":chrono::Utc::now(),"FileName":path.file_name().unwrap().to_string_lossy(),"Width":width,"Height":height,"Bytes":bytes,"QualityLabel":label,"SourceUri":source,"WallpaperDate":p.day,"Title":p.title,"Copyright":p.credit,"Markets":p.regions});
+                        let data = serde_json::json!({"DownloadedAtUtc":chrono::Utc::now(),"FileName":path.file_name().unwrap().to_string_lossy(),"Width":width,"Height":height,"Bytes":bytes,"QualityLabel":label,"Provider":p.provider.label(),"SourcePage":p.page,"SourceUri":source,"WallpaperDate":p.day,"Title":p.title,"Copyright":p.credit,"Markets":p.regions});
                         write(&side, &serde_json::to_vec_pretty(&data)?)?;
                     }
                 }

@@ -3,6 +3,8 @@ mod bing;
 mod config;
 mod library;
 mod platform;
+mod providers;
+mod schedule;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -13,9 +15,10 @@ use anyhow::{Context, Result, bail, ensure};
 use config::*;
 use std::path::PathBuf;
 
-const HELP: &str = "Bing Wallpapers 2.0.0
+const HELP: &str = "Wallpapers 2.1.0
 Run without arguments to open the desktop app.
   --date YYYY-MM-DD | --pick-date | -d, --days 1..8
+  --providers all|bing|nasa|wikimedia|aapod2|earth  Comma-separated sources
   -m, --market all|en-US|...       Regional Bing feed
   -q, --quality 4k|original|highest|1920x1080|...
   -o, --output DIRECTORY            Destination
@@ -25,6 +28,10 @@ Run without arguments to open the desktop app.
 
 fn cli(args: Vec<String>) -> Result<()> {
     let mut prefs = Preferences::load();
+    if args.iter().any(|a| a == "--market" || a == "-m") && !args.iter().any(|a| a == "--providers")
+    {
+        prefs.feeds = providers::Feeds::bing_only();
+    }
     let mut iter = args.into_iter();
     let mut date = None;
     let mut days = None;
@@ -55,6 +62,7 @@ fn cli(args: Vec<String>) -> Result<()> {
                 ensure!(date.is_none() && days.is_none(), "Choose one date mode");
                 days = Some(val()?.parse::<usize>()?)
             }
+            "--providers" => prefs.feeds = providers::Feeds::parse(&val()?)?,
             "-q" | "--quality" => prefs.resolution = bing::normalize(&val()?.to_lowercase()).into(),
             "-m" | "--market" => market = val()?,
             "-o" | "--output" => {
@@ -80,8 +88,15 @@ fn cli(args: Vec<String>) -> Result<()> {
         "Choose today or an earlier date"
     );
     let http = bing::client();
-    let result = bing::catalog(&http, date, days.unwrap_or(1), &market, include)?;
-    for e in &result.errors {
+    let result = providers::catalog(
+        &http,
+        date,
+        days.unwrap_or(1),
+        &market,
+        include,
+        prefs.feeds,
+    )?;
+    for e in result.errors.iter().chain(&result.notes) {
         eprintln!("{e}")
     }
     println!(
@@ -106,16 +121,17 @@ fn cli(args: Vec<String>) -> Result<()> {
                 "{} · {} · {} · {}",
                 p.day,
                 p.title,
-                p.regions.join(", "),
+                p.source_label(),
                 p.url(bing::labels(&prefs.resolution)[0])
             );
             continue;
         }
         match opts.run(&http, p, &|| true) {
             Ok(file) => println!(
-                "{} {} · {}",
+                "{} {} · {} · {}",
                 if file.new { "Saved" } else { "Skipped" },
                 file.path.display(),
+                p.provider.label(),
                 p.credit
             ),
             Err(e) => {
@@ -124,7 +140,7 @@ fn cli(args: Vec<String>) -> Result<()> {
             }
         }
     }
-    ensure!(failed == 0, "{failed} region or download errors");
+    ensure!(failed == 0, "{failed} feed or download errors");
     Ok(())
 }
 fn run() -> Result<()> {
@@ -134,6 +150,7 @@ fn run() -> Result<()> {
     }
     match args[0].as_str() {
         "--background" => worker::background(),
+        "--wake" => worker::wake(args.get(1).context("Missing wake identifier")?.parse()?),
         "--tray" => worker::tray(),
         "--job" => worker::job(),
         "--toggle-pause" => worker::toggle(),
@@ -163,10 +180,9 @@ fn main() {
     }
     if let Err(e) = run() {
         eprintln!("{e:#}");
-        if std::env::args()
-            .nth(1)
-            .is_some_and(|arg| arg == "--job" || arg == "--tray")
-        {
+        if std::env::args().nth(1).is_some_and(|arg| {
+            matches!(arg.as_str(), "--job" | "--tray" | "--wake" | "--background")
+        }) {
             let _ = write(&root().join("last-error.txt"), e.to_string().as_bytes());
         }
         std::process::exit(1);

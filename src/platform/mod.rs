@@ -1,5 +1,5 @@
 use crate::config::*;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -32,6 +32,17 @@ pub fn launch(arg: &str) -> Result<()> {
     cmd.spawn()?;
     Ok(())
 }
+pub fn open_page(page: &str) -> Result<()> {
+    ensure!(page.starts_with("https://"), "Invalid source link");
+    command(if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    })
+    .arg(page)
+    .spawn()?;
+    Ok(())
+}
 pub fn open_folder(path: &Path) -> Result<()> {
     ensure!(path.is_absolute(), "Choose an absolute folder");
     fs::create_dir_all(path)?;
@@ -45,7 +56,7 @@ pub fn open_folder(path: &Path) -> Result<()> {
     Ok(())
 }
 pub const TRAY_MENU: [(&str, &str); 5] = [
-    ("Open Bing Wallpapers", ""),
+    ("Open Wallpapers", ""),
     ("Next wallpaper", "--next"),
     ("Previous wallpaper", "--previous"),
     ("Pause / resume", "--toggle-pause"),
@@ -107,10 +118,4 @@ pub fn worker_ram(name: &str) -> Option<(u64, u64)> {
         return None;
     }
     ram(pid)
-}
-pub fn job_command(arg: &str) -> Result<std::process::Child> {
-    command(env::current_exe()?)
-        .arg(arg)
-        .spawn()
-        .context("Cannot start wallpaper task")
 }

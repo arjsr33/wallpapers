@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::bail;
+use anyhow::{Context, bail};
 pub fn autostart(on: bool) -> Result<()> {
     let file = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -21,7 +21,7 @@ pub fn autostart(on: bool) -> Result<()> {
         .replace('$', "\\$")
         .replace('`', "\\`")
         .replace('\\', "\\\\");
-    write(&file,format!("[Desktop Entry]\nType=Application\nName=Bing Wallpapers daily downloads\nExec=\"{exe}\" --background\nIcon=bing-wallpapers\nTerminal=false\n").as_bytes())
+    write(&file,format!("[Desktop Entry]\nType=Application\nName=Wallpapers daily downloads\nExec=\"{exe}\" --background\nIcon=io.github.arjsr33.Wallpapers\nTerminal=false\n").as_bytes())
 }
 pub fn pick(folder: &Path) -> Result<Option<PathBuf>> {
     let result = command("zenity")
@@ -224,10 +224,10 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
 struct Tray;
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
-        "bing-wallpapers".into()
+        "wallpapers".into()
     }
     fn title(&self) -> String {
-        "Bing Wallpapers".into()
+        "Wallpapers".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let icon = image::load_from_memory(include_bytes!("../../assets/App.png"))
@@ -266,9 +266,10 @@ impl ksni::Tray for Tray {
 pub fn tray() -> Result<()> {
     use ksni::blocking::TrayMethods;
     let _handle = Tray.spawn()?;
-    loop {
-        std::thread::park()
+    while Plan::load().is_some_and(|p| p.tray) {
+        std::thread::park_timeout(std::time::Duration::from_secs(3));
     }
+    Ok(())
 }
 #[test]
 fn parse_screen() {

@@ -13,7 +13,7 @@ if [[ -n "${BING_GLIBC_LIB:-}" ]]; then
     linux_args+=(-L "native=$BING_GLIBC_LIB")
 fi
 cargo rustc --release --locked -- "${linux_args[@]}"
-cp "$target/release/bing-wallpapers" "$build/publish-linux-x64/BingWallpapers"
+cp "$target/release/wallpapers" "$build/publish-linux-x64/Wallpapers"
 CARGO_PROFILE_RELEASE_OPT_LEVEL=1 cargo build --locked --release --target x86_64-pc-windows-gnu
-cp "$target/x86_64-pc-windows-gnu/release/bing-wallpapers.exe" "$build/publish-win-x64/BingWallpapers.exe"
+cp "$target/x86_64-pc-windows-gnu/release/wallpapers.exe" "$build/publish-win-x64/Wallpapers.exe"
 bash packaging/package.sh "$build"
