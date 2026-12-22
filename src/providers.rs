@@ -9,124 +9,147 @@ use chrono::{Duration, NaiveDate as Date};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io::Read, time::Duration as Timeout};
 
+mod collections;
+pub const OPENVERSE_NOTICE: &str =
+    "Made using Openverse. No endorsement or certification by Openverse.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Provider {
-    Bing,
-    Nasa,
-    Wikimedia,
-    Aapod,
-    Earth,
+pub enum Category {
+    Nature,
+    Wildlife,
+    Cities,
+    Art,
 }
-impl Provider {
-    pub const ALL: [Self; 5] = [
-        Self::Bing,
-        Self::Nasa,
-        Self::Wikimedia,
-        Self::Aapod,
-        Self::Earth,
-    ];
+impl Category {
+    pub const ALL: [Self; 4] = [Self::Nature, Self::Wildlife, Self::Cities, Self::Art];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bing => "Bing",
-            Self::Nasa => "NASA",
-            Self::Wikimedia => "Wikimedia",
-            Self::Earth => "NASA Earth",
-            Self::Aapod => "AAPOD2",
+            Self::Nature => "Nature",
+            Self::Wildlife => "Wildlife",
+            Self::Cities => "Cities",
+            Self::Art => "Art",
         }
     }
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::Bing => "Bing homepage",
-            Self::Nasa => "NASA Astronomy Picture of the Day",
-            Self::Wikimedia => "Wikimedia Commons Picture of the Day",
-            Self::Earth => "NASA Earth Observatory · recent images",
-            Self::Aapod => "AAPOD2 · amateur astrophotography",
+}
+
+// Each channel has its own durable ID prefix for the library and daily ledger.
+// Missing switches in a 2.1 schedule must stay off when new sources are added.
+macro_rules! channels {
+    ($($kind:ident, $key:ident, $prefix:literal, $name:literal, $description:literal, $category:expr;)+) => {
+        #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+        pub enum Provider { $($kind,)+ }
+        impl Provider {
+            pub const ALL:&'static [Self]=&[$(Self::$kind,)+];
+            pub fn label(self)->&'static str {match self {$(Self::$kind=>$name,)+}}
+            pub fn description(self)->&'static str {match self {$(Self::$kind=>$description,)+}}
+            pub fn category(self)->Option<Category>{match self {$(Self::$kind=>$category,)+}}
+            pub fn id(self,day:Date)->String{
+                let prefix=match self {$(Self::$kind=>$prefix,)+};
+                format!("{prefix}-{}",day.format("%Y%m%d"))
+            }
+            pub fn for_id(id:&str)->Self{
+                match id.split_once('-').map(|v|v.0) {$(Some($prefix)=>Self::$kind,)+ _=>Self::Bing}
+            }
+        }
+        #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+        pub struct Feeds { $(#[serde(default)] pub $key:bool,)+ }
+        impl Default for Feeds {fn default()->Self {Self{$($key:true,)+}}}
+        impl Feeds {
+            pub fn none()->Self {Self{$($key:false,)+}}
+            pub fn enabled(self,p:Provider)->bool {match p {$(Provider::$kind=>self.$key,)+}}
+            pub fn set(&mut self,p:Provider,v:bool){match p {$(Provider::$kind=>self.$key=v,)+}}
+            fn named(name:&str)->Option<Provider>{match name {$(stringify!($key)=>Some(Provider::$kind),)+ _=>None}}
         }
     }
-    pub fn for_id(id: &str) -> Self {
-        if id.starts_with("NASA-") {
-            Self::Nasa
-        } else if id.starts_with("Wikimedia-") {
-            Self::Wikimedia
-        } else if id.starts_with("AAPOD2-") {
-            Self::Aapod
-        } else if id.starts_with("Earth-") {
-            Self::Earth
-        } else {
-            Self::Bing
-        }
-    }
+}
+use Category::*;
+channels! {
+    Bing,bing,"Bing","Bing","Bing homepage",None;
+    Nasa,nasa,"NASA","NASA","NASA Astronomy Picture of the Day",None;
+    Wikimedia,wikimedia,"Wikimedia","Wikimedia","Wikimedia Commons Picture of the Day",None;
+    Aapod,aapod,"AAPOD2","AAPOD2","AAPOD2 · amateur astrophotography",None;
+    Earth,earth,"Earth","NASA Earth","NASA Earth Observatory",None;
+    Wikipedia,wikipedia,"Wikipedia","Wikipedia","English Wikipedia Picture of the Day",None;
+    OvNature,ovnature,"OVNature","Openverse","Openverse · nature and landscapes",Some(Nature);
+    OvWildlife,ovwildlife,"OVWildlife","Openverse","Openverse · wildlife",Some(Wildlife);
+    Inaturalist,inaturalist,"iNaturalist","iNaturalist","iNaturalist · wildlife",Some(Wildlife);
+    OvCities,ovcities,"OVCities","Openverse","Openverse · cities",Some(Cities);
+    Library,loc,"LoC","Library of Congress","Library of Congress",Some(Cities);
+    Met,met,"Met","The Met","The Metropolitan Museum of Art",Some(Art);
+    Cleveland,cleveland,"Cleveland","Cleveland Museum of Art","Cleveland Museum of Art",Some(Art);
+    OpenArt,openart,"OpenArt","Open Art Archive","Open Art Archive · artwork of the day",Some(Art);
 }
 pub fn photo_key(id: &str) -> String {
     format!("{}:{id}", Provider::for_id(id).label().to_lowercase())
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Feeds {
-    pub bing: bool,
-    pub nasa: bool,
-    pub wikimedia: bool,
-    pub aapod: bool,
-    pub earth: bool,
-}
-impl Default for Feeds {
-    fn default() -> Self {
-        Self {
-            bing: true,
-            nasa: true,
-            wikimedia: true,
-            aapod: true,
-            earth: true,
-        }
-    }
 }
 impl Feeds {
     pub fn bing_only() -> Self {
         Self {
             bing: true,
-            nasa: false,
-            wikimedia: false,
-            aapod: false,
-            earth: false,
+            ..Self::none()
         }
     }
     pub fn any(self) -> bool {
-        self.bing || self.nasa || self.wikimedia || self.earth || self.aapod
+        self != Self::none()
     }
-    pub fn enabled(self, p: Provider) -> bool {
-        match p {
-            Provider::Bing => self.bing,
-            Provider::Nasa => self.nasa,
-            Provider::Wikimedia => self.wikimedia,
-            Provider::Aapod => self.aapod,
-            Provider::Earth => self.earth,
-        }
+    pub fn has_openverse(self) -> bool {
+        self.ovnature || self.ovwildlife || self.ovcities
     }
-    pub fn set(&mut self, p: Provider, v: bool) {
-        match p {
-            Provider::Bing => self.bing = v,
-            Provider::Nasa => self.nasa = v,
-            Provider::Wikimedia => self.wikimedia = v,
-            Provider::Aapod => self.aapod = v,
-            Provider::Earth => self.earth = v,
+    pub fn category(c: Category) -> Self {
+        let mut f = Self::none();
+        for &p in Provider::ALL {
+            f.set(p, p.category() == Some(c));
         }
+        f
+    }
+    pub fn category_list(s: &str) -> Result<Self> {
+        let mut f = Self::none();
+        for part in s.split(',') {
+            let part = part.trim();
+            let c = if part.eq_ignore_ascii_case("all") {
+                None
+            } else {
+                Some(
+                    Category::ALL
+                        .into_iter()
+                        .find(|c| c.label().eq_ignore_ascii_case(part))
+                        .context("Choose nature, wildlife, cities, art or all")?,
+                )
+            };
+            for &p in Provider::ALL {
+                if p.category().is_some() && (c.is_none() || p.category() == c) {
+                    f.set(p, true);
+                }
+            }
+        }
+        Ok(f)
+    }
+    pub fn intersect(mut self, other: Self) -> Self {
+        for &p in Provider::ALL {
+            if !other.enabled(p) {
+                self.set(p, false);
+            }
+        }
+        self
     }
     pub fn parse(s: &str) -> Result<Self> {
-        let mut f = Self {
-            bing: false,
-            nasa: false,
-            wikimedia: false,
-            aapod: false,
-            earth: false,
-        };
+        let mut f = Self::none();
         for part in s.split(',') {
             match part.trim().to_ascii_lowercase().as_str() {
                 "all" => f = Self::default(),
-                "bing" => f.bing = true,
-                "nasa" => f.nasa = true,
-                "wikimedia" | "commons" => f.wikimedia = true,
                 "aapod2" => f.aapod = true,
-                "earth" => f.earth = true,
-                _ => bail!("Unknown source. Choose all, bing, nasa, wikimedia, earth or aapod2."),
+                "commons" => f.wikimedia = true,
+                "library" => f.loc = true,
+                "openverse" => {
+                    f.ovnature = true;
+                    f.ovwildlife = true;
+                    f.ovcities = true;
+                }
+                other => f.set(
+                    Self::named(other)
+                        .with_context(|| format!("Unknown source {other}. See --help."))?,
+                    true,
+                ),
             }
         }
         Ok(f)
@@ -543,6 +566,7 @@ pub fn catalog(
                         Provider::Aapod => aapod(d, &posts),
                         Provider::Earth => earth(d, &listing),
                         Provider::Bing => unreachable!(),
+                        other => collections::daily(http, d, other),
                     };
                     if let Ok(Some(p)) = &mut result
                         && p.dimensions.is_none()
@@ -555,12 +579,27 @@ pub fn catalog(
         )
     };
     let mut result = Collection::default();
+    // A small worker pool caps simultaneous TLS connections and decoder buffers.
+    let providers: Vec<_> = Provider::ALL
+        .iter()
+        .copied()
+        .filter(|&p| p != Provider::Bing && feeds.enabled(p))
+        .collect();
+    let queue = std::sync::Mutex::new(providers.iter().copied());
     std::thread::scope(|scope| {
-        let jobs = Provider::ALL
-            .into_iter()
-            .skip(1)
-            .filter(|p| feeds.enabled(*p))
-            .map(|p| (p, scope.spawn(move || extras(p))))
+        let jobs = (0..providers.len().min(4))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut collected = Vec::new();
+                    loop {
+                        let Some(p) = queue.lock().unwrap().next() else {
+                            break;
+                        };
+                        collected.push((p, extras(p)));
+                    }
+                    collected
+                })
+            })
             .collect::<Vec<_>>();
         if feeds.bing {
             match bing::catalog(http, day, days, market, include) {
@@ -582,9 +621,20 @@ pub fn catalog(
                 }
             }
         }
-        for (provider, job) in jobs {
+        let mut finished = jobs
+            .into_iter()
+            .flat_map(|j| j.join().unwrap_or_default())
+            .collect::<Vec<_>>();
+        for provider in providers.iter().copied() {
             result.count += 1;
-            let Ok(Ok(entries)) = job.join() else {
+            let Some(index) = finished.iter().position(|(p, _)| *p == provider) else {
+                result
+                    .errors
+                    .push(format!("{} worker stopped", provider.description()));
+                result.retry = true;
+                continue;
+            };
+            let Ok(entries) = finished.swap_remove(index).1 else {
                 result
                     .errors
                     .push(format!("{} unavailable", provider.label()));
@@ -604,7 +654,13 @@ pub fn catalog(
                             }
                         }
                         if let Some(p) = photo {
-                            result.photos.push(p)
+                            if !result.photos.iter().any(|old| {
+                                old.day == p.day
+                                    && old.assets[0].split('?').next()
+                                        == p.assets[0].split('?').next()
+                            }) {
+                                result.photos.push(p);
+                            }
                         }
                     }
                     Err(e) => {

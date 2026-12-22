@@ -83,7 +83,7 @@ pub fn matches_size(q: &str, (w, h): (u32, u32)) -> bool {
 }
 pub fn client() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .user_agent("Wallpapers/2.1 (https://github.com/arjsr33/wallpapers)")
+        .user_agent("Wallpapers/2.2 (https://github.com/arjsr33/wallpapers)")
         .timeout(Timeout::from_secs(25))
         .timeout_connect(Timeout::from_secs(8))
         .redirects(5)
@@ -112,7 +112,10 @@ impl Photo {
                     format!("{} regions", self.regions.len())
                 }
             ),
-            other => other.label().to_owned(),
+            other => match other.category() {
+                Some(c) => format!("{} · {}", c.label(), other.label()),
+                None => other.label().into(),
+            },
         }
     }
     pub fn url(&self, label: &str) -> String {
@@ -607,7 +610,7 @@ impl Save<'_> {
                 if self.metadata {
                     let side = path.with_extension("json");
                     if self.overwrite || !side.exists() {
-                        let data = serde_json::json!({"DownloadedAtUtc":chrono::Utc::now(),"FileName":path.file_name().unwrap().to_string_lossy(),"Width":width,"Height":height,"Bytes":bytes,"QualityLabel":label,"Provider":p.provider.label(),"SourcePage":p.page,"SourceUri":source,"WallpaperDate":p.day,"Title":p.title,"Copyright":p.credit,"Markets":p.regions});
+                        let data = serde_json::json!({"DownloadedAtUtc":chrono::Utc::now(),"FileName":path.file_name().unwrap().to_string_lossy(),"Width":width,"Height":height,"Bytes":bytes,"QualityLabel":label,"Provider":p.provider.label(),"Category":p.provider.category(),"SourcePage":p.page,"SourceUri":source,"WallpaperDate":p.day,"Title":p.title,"Copyright":p.credit,"Markets":p.regions});
                         write(&side, &serde_json::to_vec_pretty(&data)?)?;
                     }
                 }

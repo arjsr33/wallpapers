@@ -43,7 +43,8 @@ Homepage: https://github.com/arjsr33/wallpapers
 Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxrandr2, libxi6, xdg-utils
 Recommends: systemd, zenity | kdialog, x11-xserver-utils, libwayland-client0, libglib2.0-bin
 Description: Browse and download daily photos from multiple sources
- Select a day, review Bing, NASA, Wikimedia Commons and AAPOD2 photos and save selected wallpapers in 4K or other available sizes.
+ Select a day, browse landscapes, wildlife, cities, art and astronomy,
+ and save wallpapers in 4K or other available sizes.
 EOF
 deb="wallpapers_${version}_amd64.deb"
 dpkg-deb --build --root-owner-group -Zgzip -z3 "$pkg" "dist/$deb"

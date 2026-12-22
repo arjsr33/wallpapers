@@ -6,7 +6,13 @@ Each [release](https://github.com/arjsr33/wallpapers/releases) has a signed list
 
 Download your chosen file plus **SHA256SUMS** and **SHA256SUMS.sigstore.json** from the same release into a clean directory. Keep their original filenames. Install [Cosign 3](https://docs.sigstore.dev/cosign/system_config/installation/) and open a terminal in that directory.
 
-For versions **1.1.0 through 2.1.0**, the signatures were added after publication by the workflow on `main`. This command works in PowerShell and Bash.
+For **2.2.0**, verify the workflow attached to the release tag. This command works in PowerShell and Bash.
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity https://github.com/arjsr33/wallpapers/.github/workflows/sign-release.yml@refs/tags/v2.2.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+```
+
+For versions **1.1.0 through 2.1.0**, the signatures were added after publication by the workflow on `main`.
 
 ```sh
 cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity https://github.com/arjsr33/wallpapers/.github/workflows/sign-release.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS

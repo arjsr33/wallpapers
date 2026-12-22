@@ -15,10 +15,12 @@ use anyhow::{Context, Result, bail, ensure};
 use config::*;
 use std::path::PathBuf;
 
-const HELP: &str = "Wallpapers 2.1.0
+const HELP: &str = "Wallpapers 2.2.0
 Run without arguments to open the desktop app.
   --date YYYY-MM-DD | --pick-date | -d, --days 1..8
-  --providers all|bing|nasa|wikimedia|aapod2|earth  Comma-separated sources
+  --providers all|bing|nasa|wikimedia|aapod2|earth|wikipedia|openverse|
+              inaturalist|loc|met|cleveland|openart  Comma-separated sources
+  --categories all|nature|wildlife|cities|art        Comma-separated daily categories
   -m, --market all|en-US|...       Regional Bing feed
   -q, --quality 4k|original|highest|1920x1080|...
   -o, --output DIRECTORY            Destination
@@ -32,6 +34,8 @@ fn cli(args: Vec<String>) -> Result<()> {
     {
         prefs.feeds = providers::Feeds::bing_only();
     }
+    let providers_given = args.iter().any(|a| a == "--providers");
+    let mut categories = None;
     let mut iter = args.into_iter();
     let mut date = None;
     let mut days = None;
@@ -62,6 +66,7 @@ fn cli(args: Vec<String>) -> Result<()> {
                 ensure!(date.is_none() && days.is_none(), "Choose one date mode");
                 days = Some(val()?.parse::<usize>()?)
             }
+            "--categories" => categories = Some(providers::Feeds::category_list(&val()?)?),
             "--providers" => prefs.feeds = providers::Feeds::parse(&val()?)?,
             "-q" | "--quality" => prefs.resolution = bing::normalize(&val()?.to_lowercase()).into(),
             "-m" | "--market" => market = val()?,
@@ -78,6 +83,20 @@ fn cli(args: Vec<String>) -> Result<()> {
             }
             _ => bail!("Unknown option {arg}\n{HELP}"),
         }
+    }
+    if let Some(mask) = categories {
+        prefs.feeds = if providers_given {
+            prefs.feeds.intersect(mask)
+        } else {
+            mask
+        };
+        ensure!(
+            prefs.feeds.any(),
+            "Selected providers do not offer those categories"
+        );
+    }
+    if prefs.feeds.has_openverse() {
+        eprintln!("{}", providers::OPENVERSE_NOTICE);
     }
     ensure!(bing::quality_ok(&prefs.resolution), "Invalid resolution");
     if days.is_none() && date.is_none() {

@@ -1,21 +1,23 @@
 <p align="center"><img src="assets/App.png" alt="" width="96"></p>
 <h1 align="center">Wallpapers</h1>
 
-Browse a single daily gallery of photos from Bing, NASA, Wikimedia Commons and amateur astrophotographers. Choose a date and sources, preview the results and download the originals. You can also schedule downloads and rotate your desktop wallpaper. Built in Rust for Windows and Linux.
+Find a wallpaper by date, source or subject. Explore **Nature**, **Wildlife**, **Cities** and **Art** alongside daily photography from Bing, NASA, Wikimedia and more. Preview photos, save originals or set up automatic downloads and desktop rotation. Built in Rust for Windows and Linux.
 
-## Download 2.1.0
+Made using the [Openverse API](https://docs.openverse.org/terms_of_service). Openverse does not endorse or certify Wallpapers.
+
+## Download 2.2.0
 
 | System | x64 download | Get started |
 | --- | --- | --- |
-| Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/Wallpapers.exe) | Double-click the standalone EXE. Windows may show a publisher warning because the EXE lacks an Authenticode certificate. |
-| Debian and Ubuntu | [Debian package](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/wallpapers_2.1.0_amd64.deb) | Install and open **Wallpapers** from Applications. |
-| Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` in the extracted directory for a user launcher and icons. |
+| Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.2.0/Wallpapers.exe) | Double-click the standalone EXE. Windows may show a publisher warning because the EXE lacks an Authenticode certificate. |
+| Debian and Ubuntu | [Debian package](https://github.com/arjsr33/wallpapers/releases/download/v2.2.0/wallpapers_2.2.0_amd64.deb) | Install and open **Wallpapers** from Applications. |
+| Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.2.0/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` in the extracted directory for a user launcher and icons. |
 
-[Verify your download](docs/verification.md) using the [SHA-256 checksums](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/SHA256SUMS) and their [Sigstore signature](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/SHA256SUMS.sigstore.json). The signed checksums cover all three packages.
+[Verify your download](docs/verification.md) using the [SHA-256 checksums](https://github.com/arjsr33/wallpapers/releases/download/v2.2.0/SHA256SUMS) and their [Sigstore signature](https://github.com/arjsr33/wallpapers/releases/download/v2.2.0/SHA256SUMS.sigstore.json). The signed checksums cover all three packages.
 
 The app needs no .NET installation. The Linux builds use glibc 2.35 or newer and a graphical desktop. For the Linux folder dialog, install Zenity or KDialog, or type an absolute path directly.
 
-**Upgrading from Bing Wallpapers** — Turn off Daily in the old copy before replacing it so the old timer exits. Install the new version, open **Daily**, check your folder and sources and save to register its new location. Existing preferences and favorites use the same data directory. Schedules from earlier versions stay Bing-only until you change them. [Previous releases](https://github.com/arjsr33/wallpapers/releases) are still available.
+**Upgrading from Bing Wallpapers** — Turn off Daily in the old copy before replacing it so the old timer exits. Install the new version, open **Daily**, check your folder and sources and save to register its new location. Existing preferences and favorites use the same data directory. Version 2.0 schedules stay Bing-only. Version 2.1 schedules and saved picker selections keep their existing sources. Choose **All photos** to include the new ones. [Previous releases](https://github.com/arjsr33/wallpapers/releases) are still available.
 
 On Linux, launch from Applications after installing the Debian package or running the portable installer. Both register the same icon and desktop ID for Wayland and X11. If you pinned an older copy, unpin it and pin **Wallpapers**.
 
@@ -23,13 +25,29 @@ On Linux, launch from Applications after installing the Debian package or runnin
 
 ## Photo sources
 
-Open **All sources**, check any combination and click **Apply sources**. The label beside each thumbnail identifies its source. **Daily** has a separate source selector. Use **Use picker settings** to copy the current folder, size and sources.
+Choose a category to see its daily picks, or **All photos** for the combined gallery. To mix individual sources, open the source menu beside the date, select any combination and click **Apply sources**. Each thumbnail identifies its source. **Daily** has independent controls. **Use picker settings** copies the current folder, size and sources into the unsaved schedule.
+
+### Daily categories
+
+| Category | How each day’s wallpapers are chosen |
+| --- | --- |
+| Nature | Landscapes found through [Openverse](https://openverse.org/), including mountains, forests and coastlines |
+| Wildlife | Openverse wildlife and a bird or mammal observation from [iNaturalist](https://www.inaturalist.org/). Only individual CC0 photos from research-grade observations in the preceding month qualify. |
+| Cities | Openverse skylines and cityscapes, plus a rotation of 28 Carol M. Highsmith photographs from the [Library of Congress](https://www.loc.gov/free-to-use/) |
+| Art | Rotating open-access selections from [The Met](https://www.metmuseum.org/hubs/open-access) and the [Cleveland Museum of Art](https://www.clevelandart.org/open-access), plus the [Open Art Archive](https://openartarchive.com/werk-des-tages/) daily work when Commons provides a qualifying original |
+
+Wallpapers picks from these collections by calendar date. The date can differ from when the photograph was taken or published. The Met and Cleveland rotations currently cover 40 and 50 works, respectively. Selections can repeat. Open Art Archive supplies its own dated pick.
+
+Openverse searches use wide Wikimedia Commons images. Wallpapers checks the original file record for CC0 or public-domain status and dimensions of at least 3840 × 2160. When anonymous searches reach their limit or return no usable result, the app checks a smaller set of previously selected Commons images. The app remembers Openverse and iNaturalist selections locally by ID for up to 400 dates per feed. No API key or account is needed.
+
+### Publisher-selected daily feeds
 
 | Source | What appears in the gallery |
 | --- | --- |
 | [Bing](https://www.bing.com/) | Distinct homepage photos across up to 15 regional feeds, with landscape and portrait sizes |
 | [NASA](https://science.nasa.gov/apod/) | Astronomy Picture of the Day, skipping video-only entries |
 | [Wikimedia Commons](https://commons.wikimedia.org/wiki/Commons:Picture_of_the_day) | Picture of the Day, with creator and license when available |
+| [English Wikipedia](https://en.wikipedia.org/wiki/Wikipedia:Picture_of_the_day) | The English edition’s own Picture of the Day when a compatible still image is available on Commons |
 | [AAPOD2](https://www.aapod2.com/blog) | Amateur Astronomy Picture of the Day, indexed by publication date |
 | [NASA Earth](https://science.nasa.gov/earth/earth-observatory/image-of-the-day/) | The lead photograph from a matching entry in the [recent Earth Observatory feed](https://science.nasa.gov/earth/earth-observatory/subscribe/feeds/) |
 
@@ -40,7 +58,7 @@ Photos come directly from the providers. Availability depends on the date, local
 1. Select a date on the calendar or step through days with the arrows. For Bing, choose **All regions** or one regional feed.
 2. Click a photo for a larger preview. Use checkboxes to select one or more. Choose **Favorite** to keep a photo or **Exclude** to skip it in automatic downloads and rotation.
 3. **Best available** prefers Bing UHD and saves the originals from the other sources. Click the size button to check options for the selection. Choose only Bing photos to see extra crops. **4K UHD** requires at least 3840 × 2160 pixels. Other numbered sizes must match exactly. Smaller photos are never upscaled.
-4. Choose **Save to** or enter a path. The default is **Pictures/Wallpapers**. **JSON** saves photo details next to new images.
+4. Choose **Save to** or enter a path. The default is **Pictures/Wallpapers**. **JSON** saves the provider, category where applicable, source URL, credit and dimensions next to each new image.
 5. Click **Download**. The app checks JPEG or PNG dimensions and file endings and skips existing copies in the requested size. Cancel leaves completed files in place.
 
 **Next wallpaper** saves and applies one photo, starting from the displayed date, sources and Bing region. Repeated clicks continue through earlier photos. The app reuses existing copies. This also works with Daily off. The operating system's own slideshow controls remain separate.
@@ -88,6 +106,9 @@ Use `wallpapers` with the Debian package, `./Wallpapers` in the portable Linux f
 
 ```sh
 wallpapers --pick-date
+wallpapers --categories nature,wildlife --quality highest --metadata
+wallpapers --categories cities --providers openverse --dry-run
+wallpapers --providers wikipedia,inaturalist,loc,met,cleveland,openart --dry-run
 wallpapers --date 2026-05-13 --market en-IN --quality 1080x1920
 wallpapers --providers nasa,earth,wikimedia,aapod2 --quality highest --dry-run
 wallpapers --providers bing --days 8 --quality 1280x720 --output ./downloads --metadata
@@ -99,7 +120,9 @@ wallpapers --disable
 wallpapers --check-update
 ```
 
-Choose `--providers all` or comma-separated sources. Specifying `--market` by itself selects Bing. Pick one of `--date`, `--pick-date` or `--days` (1–8). Use `4k`, `original`, `highest` (allows smaller fallbacks), an exact resolution or the aliases `uhd`, `1440p`, `1080p` and `720p`. Run `--help` for all download switches. When desktop rotation is enabled, Next and Previous use its active playlist. Linux desktop launchers supporting actions offer these shortcuts on right-click.
+Use `--categories all` for the four subject categories or list any of `nature,wildlife,cities,art`. Choose `--providers all` for every source including the publisher feeds. Combining both filters gives their intersection. For example, `--providers openverse --categories cities` selects only the Openverse city pick.
+
+Specifying `--market` by itself selects Bing. Pick one of `--date`, `--pick-date` or `--days` (1–8). Use `4k`, `original`, `highest` (allows smaller fallbacks), an exact resolution or the aliases `uhd`, `1440p`, `1080p` and `720p`. Run `--help` for all download switches. When desktop rotation is enabled, Next and Previous use its active playlist. Linux desktop launchers supporting actions offer these shortcuts on right-click.
 
 ## Build
 

@@ -249,7 +249,7 @@ fn provider_choices_and_file_identity() {
     let feeds = Feeds::parse("earth,nasa,commons").unwrap();
     assert!(!feeds.bing && !feeds.aapod && feeds.earth && feeds.nasa && feeds.wikimedia);
     assert!(Feeds::parse("unknown").is_err());
-    assert_eq!(Provider::ALL.len(), 5);
+    assert_eq!(Provider::ALL.len(), 14);
     assert!(Provider::ALL.iter().all(|p| Feeds::default().enabled(*p)));
     assert_eq!(
         key(Path::new("2026-12-21_NASA-20261221_Original.jpg")),
@@ -276,4 +276,64 @@ fn png_originals_are_checked_and_do_not_pass_as_jpeg() {
     let file = fs::OpenOptions::new().write(true).open(&f).unwrap();
     file.set_len(file.metadata().unwrap().len() - 1).unwrap();
     assert!(bing::verified_media(&f, "original").is_none());
+}
+
+#[test]
+fn old_daily_schedules_never_subscribe_to_new_feeds() {
+    use providers::Feeds;
+    let old: Plan = serde_json::from_str(r#"{"Enabled":true,"Feeds":{"bing":true,"nasa":true,"wikimedia":true,"aapod":true,"earth":true}}"#).unwrap();
+    assert!(old.enabled);
+    assert_eq!(
+        old.feeds,
+        Feeds::parse("bing,nasa,wikimedia,aapod2,earth").unwrap()
+    );
+    assert!(
+        !old.feeds
+            .intersect(Feeds::category_list("all").unwrap())
+            .any()
+    );
+    assert_eq!(
+        serde_json::from_str::<Plan>(r#"{"Enabled":true}"#)
+            .unwrap()
+            .feeds,
+        Feeds::bing_only()
+    );
+}
+
+#[test]
+fn daily_categories_and_provider_filters_compose() {
+    use providers::Feeds;
+    let named = Feeds::parse("openverse,inaturalist,loc,met,cleveland,openart").unwrap();
+    assert_eq!(Feeds::category_list("all").unwrap(), named);
+    assert_eq!(
+        Feeds::category_list("nature, Wildlife, cities,ART").unwrap(),
+        named
+    );
+    let wildlife = Feeds::category_list("wildlife").unwrap();
+    assert_eq!(wildlife, Feeds::parse("inaturalist,ovwildlife").unwrap());
+    assert_eq!(
+        wildlife.intersect(Feeds::parse("openverse").unwrap()),
+        Feeds::parse("ovwildlife").unwrap()
+    );
+    assert!(!wildlife.intersect(Feeds::bing_only()).any());
+    assert!(Feeds::category_list("art,").is_err());
+    assert!(Feeds::parse("all,invalid").is_err());
+    assert!(Feeds::category_list("space").is_err());
+    let mut plan = Plan::default();
+    plan.feeds = wildlife;
+    let copy: Plan = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(!copy.enabled);
+    assert_eq!(copy.feeds, wildlife);
+}
+
+#[test]
+fn category_picks_have_distinct_ids_in_the_library() {
+    use providers::Provider;
+    let mut keys = std::collections::HashSet::new();
+    for &p in Provider::ALL {
+        let id = p.id(today());
+        assert_eq!(Provider::for_id(&id), p);
+        assert!(keys.insert(providers::photo_key(&id)));
+        assert_ne!(p.id(today().pred_opt().unwrap()), id);
+    }
 }

@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
 Name=Wallpapers
-Comment=Browse and save daily wallpapers from Bing, NASA, Wikimedia Commons and AAPOD2
+Comment=Browse and save daily wallpapers of nature, wildlife, cities, art and space
 Exec=/usr/bin/wallpapers
 Icon=io.github.arjsr33.Wallpapers
 Terminal=false
 Categories=Graphics;Photography;
-Keywords=Bing;NASA;Wikimedia;AAPOD2;wallpaper;photo;download;
+Keywords=Bing;NASA;Wikimedia;AAPOD2;Openverse;iNaturalist;Wikipedia;nature;wildlife;cities;art;wallpaper;photo;download;
 StartupWMClass=io.github.arjsr33.Wallpapers
 Actions=NextWallpaper;PreviousWallpaper;Pause;
 

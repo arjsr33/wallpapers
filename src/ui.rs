@@ -2,7 +2,7 @@ use crate::{
     bing::{self, Photo, REGIONS},
     config::*,
     library, platform,
-    providers::{self, Feeds, Provider},
+    providers::{self, Category, Feeds, Provider},
     update, worker,
 };
 use anyhow::{Result, ensure};
@@ -100,51 +100,136 @@ fn source_color(provider: Provider) -> Color {
         Provider::Earth => Color::from_rgb(176, 221, 150),
         Provider::Wikimedia => Color::from_rgb(107, 217, 206),
         Provider::Aapod => Color::from_rgb(204, 176, 255),
+        Provider::Wikipedia => Color::from_rgb(222, 219, 213),
+        Provider::OvNature => Color::from_rgb(160, 216, 138),
+        Provider::OvWildlife | Provider::Inaturalist => Color::from_rgb(250, 198, 110),
+        Provider::OvCities | Provider::Library => Color::from_rgb(112, 207, 245),
+        Provider::Met | Provider::Cleveland | Provider::OpenArt => Color::from_rgb(249, 155, 171),
     }
+}
+fn source_box(ui: &mut Ui, draft: &mut Feeds, p: Provider) {
+    let mut enabled = draft.enabled(p);
+    ui.push_id(p.description(), |ui| {
+        if ui
+            .checkbox(
+                &mut enabled,
+                RichText::new(p.label()).color(source_color(p)),
+            )
+            .on_hover_text(p.description())
+            .changed()
+        {
+            draft.set(p, enabled);
+        }
+    });
+}
+fn category_boxes(ui: &mut Ui, draft: &mut Feeds, categories: &[Category]) {
+    for &category in categories {
+        let mut on = Provider::ALL
+            .iter()
+            .filter(|p| p.category() == Some(category))
+            .all(|&p| draft.enabled(p));
+        if ui
+            .checkbox(&mut on, RichText::new(category.label()).strong().color(FG))
+            .changed()
+        {
+            for &p in Provider::ALL
+                .iter()
+                .filter(|p| p.category() == Some(category))
+            {
+                draft.set(p, on);
+            }
+        }
+        ui.indent(category.label(), |ui| {
+            for &p in Provider::ALL
+                .iter()
+                .filter(|p| p.category() == Some(category))
+            {
+                source_box(ui, draft, p);
+            }
+        });
+    }
+}
+fn category_bar(ui: &mut Ui, feeds: &mut Feeds) -> bool {
+    let old = *feeds;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = 24.;
+        ui.spacing_mut().button_padding = vec2(10., 4.);
+        if ui
+            .selectable_label(*feeds == Feeds::default(), "All photos")
+            .clicked()
+        {
+            *feeds = Feeds::default();
+        }
+        ui.separator();
+        for c in Category::ALL {
+            let group = Feeds::category(c);
+            if ui
+                .selectable_label(*feeds == group, c.label())
+                .on_hover_text(format!("Show all {} sources", c.label().to_lowercase()))
+                .clicked()
+            {
+                *feeds = group;
+            }
+        }
+    });
+    old != *feeds
 }
 fn feeds_menu(ui: &mut Ui, feeds: &mut Feeds) -> bool {
     let old = *feeds;
     let active: Vec<_> = Provider::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|p| feeds.enabled(*p))
         .collect();
     let label = match active.as_slice() {
-        [p] => p.label().to_owned(),
+        [p] => match p {
+            Provider::Cleveland => "Cleveland",
+            Provider::Library => "Library",
+            _ => p.label(),
+        }
+        .to_owned(),
         v if v.len() == Provider::ALL.len() => "All sources".into(),
         v => format!("{} sources", v.len()),
     };
     let id = ui.id().with("draft-sources");
     let popup = ComboBox::from_id_salt("sources")
         .width(126.)
-        .height(300.)
+        .height(446.)
         .selected_text(label)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
             let mut draft = ui.data_mut(|d| d.get_temp::<Feeds>(id)).unwrap_or(old);
-            ui.set_min_width(306.);
+            ui.set_min_width(470.);
             ui.horizontal(|ui| {
                 title(ui, "Photo sources");
                 if ui.small_button("All").clicked() {
                     draft = Feeds::default();
                 }
                 if ui.small_button("Clear").clicked() {
-                    draft = Feeds::bing_only();
-                    draft.bing = false;
+                    draft = Feeds::none();
                 }
             });
             ui.separator();
-            for p in Provider::ALL {
-                let mut enabled = draft.enabled(p);
-                if ui
-                    .checkbox(
-                        &mut enabled,
-                        RichText::new(p.description()).color(source_color(p)),
-                    )
-                    .changed()
-                {
-                    draft.set(p, enabled);
-                }
-            }
+            ui.spacing_mut().interact_size.y = 22.;
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(217.);
+                    note(ui, "Daily feeds");
+                    for &p in Provider::ALL.iter().filter(|p| p.category().is_none()) {
+                        source_box(ui, &mut draft, p);
+                    }
+                    category_boxes(ui, &mut draft, &[Category::Nature]);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(240.);
+                    category_boxes(
+                        ui,
+                        &mut draft,
+                        &[Category::Wildlife, Category::Cities, Category::Art],
+                    );
+                });
+            });
             ui.separator();
             if ui
                 .add_enabled(draft.any(), Button::new("Apply sources"))
@@ -185,7 +270,7 @@ fn edit_path(ui: &mut Ui, path: &mut PathBuf, width: f32) {
 }
 enum Event {
     Catalog(bing::Collection),
-    Preview(usize, Result<image::RgbaImage>),
+    Preview(Arc<AtomicBool>, usize, Result<image::RgbaImage>),
     Sizes(Vec<String>),
     Folder(bool, Option<PathBuf>),
     Files(Vec<library::Item>),
@@ -216,6 +301,8 @@ struct App {
     photos: Vec<Photo>,
     images: Vec<Option<TextureHandle>>,
     selected: Vec<bool>,
+    preview_cancel: Arc<AtomicBool>,
+    preview_pending: usize,
     focus: usize,
     coverage: String,
     errors: String,
@@ -269,6 +356,8 @@ impl App {
             photos: vec![],
             images: vec![],
             selected: vec![],
+            preview_cancel: Default::default(),
+            preview_pending: 0,
             focus: 0,
             coverage: String::new(),
             errors: String::new(),
@@ -297,6 +386,9 @@ impl App {
         });
     }
     fn refresh(&mut self) {
+        self.preview_cancel.store(true, Ordering::Relaxed);
+        self.preview_cancel = Default::default();
+        self.preview_pending = 0;
         self.images.clear();
         self.selected.clear();
         self.photos.clear();
@@ -321,7 +413,9 @@ impl App {
         let mut received = false;
         while let Ok(result) = self.rx.try_recv() {
             received = true;
-            self.busy = None;
+            if !matches!(&result, Ok(Event::Preview(..))) {
+                self.busy = None;
+            }
             match result {
                 Err(e) => self.message = format!("{e:#}"),
                 Ok(Event::Message(s)) => self.message = s,
@@ -334,6 +428,23 @@ impl App {
                         .collect::<Vec<_>>()
                         .join("\n");
                     self.photos = c.photos;
+                    // Keep the first daily feed at the top and show one entry per
+                    // category before the remaining photos in their original order.
+                    for (offset, category) in Category::ALL.into_iter().enumerate() {
+                        let start = offset + 1;
+                        if self
+                            .photos
+                            .first()
+                            .is_some_and(|p| p.provider.category().is_none())
+                            && let Some(index) = self
+                                .photos
+                                .iter()
+                                .position(|p| p.provider.category() == Some(category))
+                            && index > start
+                        {
+                            self.photos[start..=index].rotate_right(1);
+                        }
+                    }
                     self.images = vec![None; self.photos.len()];
                     self.selected = self
                         .photos
@@ -347,16 +458,15 @@ impl App {
                             self.errors.clone()
                         };
                     } else {
-                        self.preview(0);
+                        self.previews();
                     }
                 }
-                Ok(Event::Preview(i, img)) => {
-                    match img {
-                        Ok(img) => self.images[i] = Some(texture(&self.ctx, img)),
-                        Err(e) => self.message = e.to_string(),
-                    }
-                    if self.photos.len() > i + 1 {
-                        self.preview(i + 1);
+                Ok(Event::Preview(cancel, i, img)) => {
+                    if !cancel.load(Ordering::Relaxed) {
+                        self.preview_pending = self.preview_pending.saturating_sub(1);
+                        if let Ok(img) = img {
+                            self.images[i] = Some(texture(&self.ctx, img));
+                        }
                     }
                 }
                 Ok(Event::Sizes(list)) => self.sizes = Some(list),
@@ -387,11 +497,33 @@ impl App {
             }
         }
     }
-    fn preview(&mut self, i: usize) {
-        let photo = self.photos[i].clone();
-        self.task("Loading previews…", move || {
-            Ok(Event::Preview(i, bing::preview(&bing::client(), &photo)))
-        });
+    fn previews(&mut self) {
+        self.preview_pending = self.photos.len();
+        let photos = Arc::new(self.photos.clone());
+        for start in 0..2 {
+            let (photos, tx, ctx, cancel) = (
+                photos.clone(),
+                self.tx.clone(),
+                self.ctx.clone(),
+                self.preview_cancel.clone(),
+            );
+            std::thread::spawn(move || {
+                let http = bing::client();
+                for i in (start..photos.len()).step_by(2) {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let image = bing::preview(&http, &photos[i]);
+                    if tx
+                        .send(Ok(Event::Preview(cancel.clone(), i, image)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
     }
     fn remember(&mut self) {
         if self.prefs.folder.is_absolute()
@@ -551,6 +683,12 @@ impl App {
                 .on_hover_text(&self.errors);
             });
         });
+        ui.add_enabled_ui(idle, |ui| {
+            if category_bar(ui, &mut self.prefs.feeds) {
+                self.remember();
+                self.refresh();
+            }
+        });
         let w = ui.available_width();
         let height = (ui.available_height() - 76.).max(310.);
         let left = (w * 0.28).clamp(235., 345.);
@@ -618,13 +756,20 @@ impl App {
                                 label,
                                 Label::new(RichText::new(caption(ui, p)).size(14.)).truncate(),
                             );
-                            ui.painter().text(
-                                rect.min + vec2(124., 45.),
-                                Align2::LEFT_CENTER,
-                                p.source_label(),
-                                FontId::proportional(13.),
-                                source_color(p.provider),
-                            );
+                            ui.painter()
+                                .with_clip_rect(rect.intersect(ui.clip_rect()))
+                                .text(
+                                    rect.min + vec2(124., 45.),
+                                    Align2::LEFT_CENTER,
+                                    match p.provider {
+                                        Provider::Library => "Cities · LoC".into(),
+                                        Provider::Cleveland => "Art · Cleveland".into(),
+                                        Provider::OpenArt => "Art · Open Art".into(),
+                                        _ => p.source_label(),
+                                    },
+                                    FontId::proportional(12.5),
+                                    source_color(p.provider),
+                                );
                             if ui
                                 .interact(
                                     Rect::from_min_max(rect.min + vec2(32., 0.), rect.max),
@@ -659,7 +804,11 @@ impl App {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        self.busy.as_deref().unwrap_or("No preview"),
+                        self.busy.as_deref().unwrap_or(if self.preview_pending > 0 {
+                            "Loading previews…"
+                        } else {
+                            "No preview"
+                        }),
                         FontId::proportional(18.),
                         MUTED,
                     );
@@ -680,10 +829,14 @@ impl App {
                     .on_hover_text(credit(ui, &p));
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(p.provider.label())
-                                .color(source_color(p.provider))
-                                .strong()
-                                .size(14.),
+                            RichText::new(if p.provider.category().is_some() {
+                                p.source_label()
+                            } else {
+                                p.provider.label().into()
+                            })
+                            .color(source_color(p.provider))
+                            .strong()
+                            .size(14.),
                         )
                         .on_hover_text(p.provider.description());
                         if let Some((w, h)) = p.dimensions {
@@ -825,6 +978,7 @@ impl App {
                             feeds_menu(ui,&mut self.plan.feeds);
                             note(ui,"Best available saves original photos and prefers 4K for Bing.");
                         });
+                        category_bar(ui,&mut self.plan.feeds);
                         edit_path(ui,&mut self.plan.folder,ui.available_width()-12.);
                     });
                     let p=&mut self.plan;
@@ -1207,7 +1361,11 @@ impl egui_software_backend::App for App {
                     match self.tab {
                         Page::Daily => "Changes take effect when you save.",
                         Page::Browse => {
-                            "Select photos with the checkboxes. Click a photo to preview it."
+                            if self.prefs.feeds.has_openverse() {
+                                providers::OPENVERSE_NOTICE
+                            } else {
+                                "Select photos with the checkboxes. Click a photo to preview it."
+                            }
                         }
                         _ => "",
                     }
