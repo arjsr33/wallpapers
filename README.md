@@ -7,11 +7,13 @@ Browse a single daily gallery of photos from Bing, NASA, Wikimedia Commons and a
 
 | System | x64 download | Get started |
 | --- | --- | --- |
-| Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/Wallpapers.exe) | Double-click the standalone EXE. It is unsigned, so Windows may display a publisher warning. |
+| Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/Wallpapers.exe) | Double-click the standalone EXE. Windows may show a publisher warning because the EXE lacks an Authenticode certificate. |
 | Debian and Ubuntu | [Debian package](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/wallpapers_2.1.0_amd64.deb) | Install and open **Wallpapers** from Applications. |
 | Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` in the extracted directory for a user launcher and icons. |
 
-[SHA-256 checksums](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/SHA256SUMS) cover all three downloads. The app needs no .NET installation. The Linux builds use glibc 2.35 or newer and a graphical desktop. For the Linux folder dialog, install Zenity or KDialog, or type an absolute path directly.
+[Verify your download](docs/verification.md) using the [SHA-256 checksums](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/SHA256SUMS) and their [Sigstore signature](https://github.com/arjsr33/wallpapers/releases/download/v2.1.0/SHA256SUMS.sigstore.json). The signed checksums cover all three packages.
+
+The app needs no .NET installation. The Linux builds use glibc 2.35 or newer and a graphical desktop. For the Linux folder dialog, install Zenity or KDialog, or type an absolute path directly.
 
 **Upgrading from Bing Wallpapers** — Turn off Daily in the old copy before replacing it so the old timer exits. Install the new version, open **Daily**, check your folder and sources and save to register its new location. Existing preferences and favorites use the same data directory. Schedules from earlier versions stay Bing-only until you change them. [Previous releases](https://github.com/arjsr33/wallpapers/releases) are still available.
 
