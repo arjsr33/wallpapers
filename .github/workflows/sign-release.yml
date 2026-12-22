@@ -1,0 +1,94 @@
+name: Sign release checksums
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published version tag (e.g. v2.1.0)
+        required: true
+        type: string
+      manifest_sha256:
+        description: Expected SHA-256 digest of the published SHA256SUMS
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: sign-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'arjsr33/wallpapers' &&
+      (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      # No checkout. Never run code or programs from the release being signed.
+      - name: Download and validate the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ inputs.manifest_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets > metadata.json
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+            echo "$EXPECTED  SHA256SUMS" | sha256sum --check --strict
+          fi
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, re
+          tag = os.environ["TAG"]
+          release = json.loads(pathlib.Path("metadata.json").read_text())
+          if release["isDraft"] or release["tagName"] != tag:
+              raise SystemExit("Expected a published release with the specified tag")
+          old = tag.startswith("v1.") or tag == "v2.0.0"
+          app, pkg = ("BingWallpapers", "bing-wallpapers") if old else ("Wallpapers", "wallpapers")
+          files = {app + ".exe", app + "-linux-x64.tar.gz", f"{pkg}_{tag[1:]}_amd64.deb"}
+          manifest = pathlib.Path("SHA256SUMS").read_bytes()
+          expected = {"SHA256SUMS": "sha256:" + hashlib.sha256(manifest).hexdigest()}
+          for line in manifest.decode("ascii").splitlines():
+              record = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+              if not record or record[2] not in files:
+                  raise SystemExit("Unexpected or duplicate entry in SHA256SUMS")
+              files.remove(record[2])
+              expected[record[2]] = "sha256:" + record[1]
+          if files or expected != {a["name"]: a["digest"] for a in release["assets"]}:
+              raise SystemExit("Missing, additional or mismatched assets, or release already signed")
+          PY
+          while read -r hash file; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+          done < SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+
+      - name: Sign and verify the checksum manifest using the GitHub Actions identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' \
+            https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o cosign
+          echo '51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign' | sha256sum --check --strict
+          chmod +x cosign
+          ./cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          ./cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+
+      - name: Attach the verified signature without replacing existing files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" SHA256SUMS.sigstore.json
