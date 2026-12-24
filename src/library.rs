@@ -167,8 +167,10 @@ pub struct Ledger {
 impl Ledger {
     pub fn load() -> Result<Self> {
         let p = root().join("downloads-v2.json");
-        if p.exists() {
-            read(&p)
+        if p.try_exists()? {
+            Ok(serde_json::from_reader(std::io::BufReader::new(
+                fs::File::open(&p)?,
+            ))?)
         } else {
             Ok(Self::default())
         }
@@ -432,13 +434,16 @@ pub fn playlist(
     match plan.order {
         Order::Newest => {}
         Order::Oldest => paths.reverse(),
-        Order::Shuffle => paths.sort_by_cached_key(|f| {
-            let mut h = std::hash::DefaultHasher::new();
-            (seed, f).hash(&mut h);
-            h.finish()
-        }),
+        Order::Shuffle => shuffle(&mut paths, seed),
     }
     Ok(paths)
+}
+fn shuffle(paths: &mut [PathBuf], seed: u64) {
+    paths.sort_by_cached_key(|f| {
+        let mut h = std::hash::DefaultHasher::new();
+        (seed, f).hash(&mut h);
+        h.finish()
+    });
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -497,7 +502,7 @@ pub fn rotate(
             .seed
             .wrapping_add(1)
             .wrapping_mul(6364136223846793005);
-        items = playlist(p, source, ledger, &picks, today(), cursor.seed)?;
+        shuffle(&mut items, cursor.seed);
         start = usize::from(items.first() == Some(&prev_current));
     } else if reset && len > 1 && items.first() == Some(&prev_current) {
         start = 1;
@@ -521,6 +526,7 @@ pub fn rotate(
             break;
         }
     }
+    drop(items);
     ensure!(!selected.is_empty(), "No readable images in this rotation");
     ensure!(active(), "Rotation stopped");
     crate::platform::apply(&selected)?;

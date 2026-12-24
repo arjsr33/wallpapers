@@ -195,8 +195,13 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<RunO
     s.last_try = t;
     s.revision = revision;
     s.battery = false;
-    let mut ledger = Ledger::load()?;
     let refresh = needs_sync(&s, t) || changed;
+    // Folder, favorites and rolling-date playlists read the directory directly.
+    let mut ledger = if refresh || (p.set_desktop && p.source_at(hour) == Source::Today) {
+        Ledger::load()?
+    } else {
+        Ledger::default()
+    };
     if refresh {
         let sync_day = today().to_string();
         (s.message, s.retry_sync, s.feed_due) = match ledger.sync(p, &active) {
@@ -280,7 +285,11 @@ pub fn step(direction: i32) -> Result<PathBuf> {
     if let Some(p) = Plan::load().filter(|p| p.set_desktop) {
         let h = Local::now().hour();
         let source = p.source_at(h);
-        let ledger = Ledger::load()?;
+        let ledger = if source == Source::Today {
+            Ledger::load()?
+        } else {
+            Ledger::default()
+        };
         if let Some(file) =
             library::rotate(&p, &ledger, direction, &phase(&p, h), source, &|| true)?
         {

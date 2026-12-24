@@ -201,6 +201,15 @@ fn run() -> Result<()> {
     }
 }
 fn main() {
+    // Keep decoder and network bursts from raising glibc's dynamic threshold
+    // and leaving large idle arenas behind after a worker exits.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: constant glibc parameters, before starting any app threads.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
     #[cfg(windows)]
     if std::env::args().len() > 1 {
         unsafe {

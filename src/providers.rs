@@ -627,7 +627,9 @@ pub fn catalog_while(
         .collect();
     let queue = std::sync::Mutex::new(providers.iter().copied());
     std::thread::scope(|scope| {
-        let jobs = (0..providers.len().min(3))
+        // A single collection feed needs no auxiliary thread or extra arena.
+        let inline = !feeds.bing && providers.len() == 1;
+        let jobs = (0..if inline { 0 } else { providers.len().min(3) })
             .map(|_| {
                 scope.spawn(|| {
                     let mut collected = Vec::new();
@@ -665,6 +667,9 @@ pub fn catalog_while(
             .into_iter()
             .flat_map(|j| j.join().unwrap_or_default())
             .collect::<Vec<_>>();
+        if inline && active() {
+            finished.push((providers[0], extras(providers[0])));
+        }
         for provider in providers.iter().copied() {
             result.count += 1;
             let Some(index) = finished.iter().position(|(p, _)| *p == provider) else {

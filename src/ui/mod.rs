@@ -2,7 +2,6 @@ mod browse;
 mod daily;
 mod jobs;
 mod library;
-use jobs::Latest;
 mod system;
 mod widgets;
 
@@ -16,6 +15,7 @@ use anyhow::{Result, ensure};
 use chrono::{Datelike, Duration, NaiveDate};
 use egui::*;
 use egui_software_backend::{SoftwareBackend, SoftwareBackendAppConfiguration};
+use jobs::Latest;
 use library::LibrarySort;
 use std::{
     collections::VecDeque,
@@ -373,11 +373,7 @@ impl App {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         self.jobs.local.submit(move || {
-            let res = platform::decode(&path).map(|img| {
-                let dims = (img.width(), img.height());
-                let scaled = img.thumbnail(800, 520).into_rgba8();
-                (scaled, dims)
-            });
+            let res = library::local_preview(&path);
             let _ = tx.send(Ok(Event::LocalPreview(rev, path, res)));
             ctx.request_repaint();
         });

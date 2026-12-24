@@ -47,7 +47,10 @@ with tempfile.TemporaryDirectory() as profile:
     ticket = state / "next-wake.json"
 
     def run(*args):
-        subprocess.run([exe, *args], env=env, check=True, timeout=30)
+        result = subprocess.run([exe, *args], env=env, timeout=30, capture_output=True)
+        if result.returncode and (state / "last-error.txt").exists():
+            print((state / "last-error.txt").read_text(encoding="utf-8"), flush=True)
+        result.check_returncode()
         assert not (state / "task.pid").exists()
 
     def registered(token):
@@ -62,13 +65,13 @@ with tempfile.TemporaryDirectory() as profile:
     if windows:
         import winreg
         # The disable command deletes the app's Run value. Expect a clean account.
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
-            try:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
                 winreg.QueryValueEx(key, "BingWallpapersDaily")
-            except FileNotFoundError:
-                pass
-            else:
-                raise AssertionError("Existing login entry")
+        except FileNotFoundError:
+            pass  # A clean runner can lack the entire Run key.
+        else:
+            raise AssertionError("Existing login entry")
         check_window(env)
     run("--background")
     assert not ticket.exists()

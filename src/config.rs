@@ -52,7 +52,16 @@ pub fn write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn put(name: &str, data: &impl Serialize) -> Result<()> {
-    write(&root().join(name), &serde_json::to_vec_pretty(data)?)
+    let dir = root();
+    fs::create_dir_all(&dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    {
+        let mut output = std::io::BufWriter::new(&mut temp);
+        serde_json::to_writer_pretty(&mut output, data)?;
+        output.flush()?;
+    }
+    temp.persist(dir.join(name))?;
+    Ok(())
 }
 pub fn try_lock(name: &str) -> Result<Option<fs::File>> {
     fs::create_dir_all(root())?;
