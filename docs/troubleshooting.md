@@ -27,7 +27,7 @@ Supported Linux desktops: **GNOME**, **Ubuntu**, **Unity**, **KDE Plasma**, **Ci
 - **GNOME / Cinnamon / MATE:** requires `gsettings` (`libglib2.0-bin`).
 - **KDE Plasma:** requires `plasma-apply-wallpaperimage` (single monitor) or `qdbus6`/`qdbus` (multi-monitor).
 - **XFCE:** requires `xfconf-query` (`xfce4-desktop`).
-- **Multiple displays on GNOME/Cinnamon/MATE:** requires `xrandr --listmonitors` (`x11-xserver-utils`). Pure Wayland sessions without Xwayland monitor geometry may fall back to a single wallpaper.
+- **Multiple displays on GNOME/Cinnamon/MATE:** Wayland sessions use the compositor’s logical output geometry. X11 and compositors without xdg-output need `xrandr --listmonitors` (`x11-xserver-utils`). If neither is available, turn off **Different photo on each display**.
 
 ### Folder picker dialog does not open on Linux
 Install `zenity` or `kdialog`, or type/paste an absolute path directly into the folder text box.
@@ -55,3 +55,9 @@ Anonymous Openverse API searches share an hourly quota. When limited, Wallpapers
 Background worker errors are written locally to:
 - Linux: `~/.local/share/BingWallpapers/last-error.txt` and `schedule-error.txt`
 - Windows: `%LOCALAPPDATA%\BingWallpapers\last-error.txt` and `schedule-error.txt`
+
+## Connections and image sizes
+
+- Set `HTTPS_PROXY` to an HTTP CONNECT proxy such as `http://localhost:8080`. The lookup order is `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY`, `http_proxy`, `HTTP_PROXY`. The last two are ignored in a CGI environment. SOCKS and TLS connections to the proxy itself are unsupported. Requests to photo and update services still require HTTPS.
+- `no_proxy` or `NO_PROXY` accepts comma-separated hostnames, domain suffixes, IP addresses, optional ports and `*`. List domains by name, without CIDR ranges. OS jobs use the environment of the scheduler, which may differ from your terminal.
+- Some Library of Congress entries offer only a viewing copy. **Best available** can save that copy. **4K** skips a photo below 3840 × 2160.

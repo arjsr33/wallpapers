@@ -138,6 +138,30 @@ pub fn battery() -> bool {
         GetSystemPowerStatus(&mut p) != 0 && p.ACLineStatus == 0
     }
 }
+// Give free blocks in the low-fragmentation heaps back after a burst of
+// decoding. This is best-effort and leaves live working-set pages alone.
+pub fn trim_heap() {
+    use windows_sys::Win32::System::{
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+        SystemServices::{
+            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+        },
+    };
+    let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    // SAFETY: null targets the process heaps and info lives through the call.
+    unsafe {
+        HeapSetInformation(
+            null_mut(),
+            HeapOptimizeResources,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of_val(&info),
+        );
+    }
+}
+
 pub fn memory(pid: u32) -> Option<(u64, u64)> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);

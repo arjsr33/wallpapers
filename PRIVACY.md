@@ -32,3 +32,7 @@ Network requests occur only when you browse/download photos, when you explicitly
 | GitHub Releases | `api.github.com`, `github.com` (+ GitHub asset CDN redirects) | Explicit or opt-in update checks and package downloads |
 
 Clicking **Source & credits** opens the provider's HTTPS attribution page in your default web browser.
+
+## Proxy settings
+
+Wallpapers reads proxy settings from the process environment. A configured HTTP CONNECT proxy sees the destination host and port. Proxy credentials are supplied to that proxy. Wallpapers does not store them in preferences or schedule arguments. See [connection settings](docs/troubleshooting.md#connections-and-image-sizes).

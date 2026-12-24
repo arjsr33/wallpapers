@@ -2,6 +2,14 @@
 
 All notable changes to Wallpapers are documented in this file.
 
+## [2.3.1] — 2026-12-25
+
+- Reduced picker memory with direct software rendering, a 960 × 680 default window, smaller preview textures and a 512 KiB compressed cache. Supported JPEGs are downsampled while decoding. Saved photos keep their source dimensions.
+- Serialized manual and scheduled desktop changes and guarded picker navigation during downloads.
+- Added native Wayland output detection and fixed multi-monitor assignments across XFCE workspaces, disconnected Plasma desktops and detached Windows displays.
+- Updated the Windows folder dialog and tray resource handling.
+- Added environment proxy support with per-host exclusions and offline retry tests. Fixed missing Library of Congress photos using their available viewing copies and validated JPEGs with large metadata.
+
 ## [2.3.0] — 2026-12-24
 
 ### Memory & Performance

@@ -5,15 +5,15 @@ Find a wallpaper by date, source or subject. Explore **Nature**, **Wildlife**, *
 
 Made using the [Openverse API](https://docs.openverse.org/terms_of_service). Openverse does not endorse or certify Wallpapers.
 
-## Download 2.3.0
+## Download 2.3.1
 
 [Release notes and earlier versions](https://github.com/arjsr33/wallpapers/releases)
 
 | System | x64 download | Get started |
 | --- | --- | --- |
-| Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/Wallpapers.exe) | Double-click the standalone EXE. Windows may show a publisher warning because the EXE lacks an Authenticode certificate. |
-| Debian and Ubuntu | [Debian package](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/wallpapers_2.3.0_amd64.deb) | Install and open **Wallpapers** from Applications. |
-| Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` for a per-user launcher and icons, or `bash install.sh --uninstall` to remove the portable installation and its Daily registration. Your photos and picker preferences stay on disk. |
+| Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.3.1/Wallpapers.exe) | Double-click the standalone EXE. Windows may show a publisher warning because the EXE lacks an Authenticode certificate. |
+| Debian and Ubuntu | [Debian package](https://github.com/arjsr33/wallpapers/releases/download/v2.3.1/wallpapers_2.3.1_amd64.deb) | Install and open **Wallpapers** from Applications. |
+| Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.3.1/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` for a per-user launcher and icons, or `bash install.sh --uninstall` to remove the portable installation and its Daily registration. Your photos and picker preferences stay on disk. |
 
 [Verify your download](docs/verification.md) using the release `SHA256SUMS` and its `SHA256SUMS.sigstore.json` Sigstore bundle.
 

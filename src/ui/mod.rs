@@ -567,6 +567,10 @@ impl App {
         }
         if received && self.busy.is_none() {
             Self::trim_memory();
+            #[cfg(windows)]
+            if self.preview_pending == 0 {
+                platform::trim_heap();
+            }
             if self.tab == Page::Library && self.pending_scan {
                 self.rescan();
             }

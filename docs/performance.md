@@ -1,6 +1,16 @@
 # Memory and response time
 
-## Release candidate comparison
+## 2.3.1
+
+The picker now renders directly into the window surface, avoiding the renderer’s intermediate canvas and cached primitives. The default window is 960 × 680. This trades more work on each repaint for less retained memory. Downloads keep their original dimensions.
+
+To reproduce the single-source measurement, use a fresh profile with only Library of Congress enabled at 1× scaling. Set `WALLPAPERS_BENCH=1` and verify that the thumbnail succeeded. Compare `VmRSS` and `VmHWM` from `/proc/<pid>/status` and PSS from `smaps_rollup` at 15 seconds. Repeat across three launches and use the median. A failed or empty preview does not qualify. The 30 MiB goal concerns settled Linux picker RSS in this workload. The all-source gallery, high DPI, Windows working sets and peak memory are separate measurements.
+
+The [first 2.3.1 Linux candidate](https://github.com/arjsr33/wallpapers/actions/runs/51681520757) measured 17.08, 17.84 and 17.89 MiB in three such trials with a loaded Chicago preview. A fresh set of 2.3.0 runs measured 34.37, 33.40 and 33.40 MiB. The candidate’s all-source gallery reached 22.21 MiB RSS after 45 seconds with 10 thumbnails. File-backed residency varies with host memory pressure. These samples apply to this machine and workload.
+
+The Windows picker also asks the allocator to release free heap blocks when a batch finishes using [HeapOptimizeResources](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapsetinformation). The scheduler keeps no Wallpapers process running between jobs when the picker and tray are closed.
+
+## 2.3.0 release candidate comparison
 
 On 24 December 2026 we compared published Linux 2.2.0 (`66b8ed2`), the first 2.3.0 audit build (`e6974b9`) and the [optimized Linux candidate](https://github.com/arjsr33/wallpapers/actions/runs/51586670590) (`0bd2cbe`). The measurements below predate a small change to cancellation messages and discarding off-screen scans. Other workloads can exceed these measurements.
 
@@ -17,7 +27,7 @@ On 24 December 2026 we compared published Linux 2.2.0 (`66b8ed2`), the first 2.3
 | All sources, peak RSS | 80.04 | 51.38 | 43.03 |
 | Rapid selection of six 3840 × 2160 baseline JPEGs, peak RSS | Unmeasured | 88.05 | 35.05 |
 
-RSS counts every resident page, including shared libraries. PSS divides the cost of shared pages between processes, so another program using the same pages can lower PSS. The 30 MiB single-source RSS target remains unmet. There is no Wallpapers process between scheduled jobs with the picker and optional tray closed. System scheduler and desktop memory are outside this measurement.
+RSS counts every resident page, including shared libraries. PSS divides the cost of shared pages between processes, so another program using the same pages can lower PSS. The 2.3.0 build exceeded the 30 MiB single-source RSS target. There is no Wallpapers process between scheduled jobs with the picker and optional tray closed. System scheduler and desktop memory are outside this measurement.
 
 ## Method
 

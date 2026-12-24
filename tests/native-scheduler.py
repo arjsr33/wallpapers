@@ -78,7 +78,14 @@ with tempfile.TemporaryDirectory() as profile:
             pass  # A clean runner can lack the entire Run key.
         else:
             raise AssertionError("Existing login entry")
+        print("All sources", flush=True)
         check_window(env)
+        solo = home / "single-source"
+        (solo / "BingWallpapers").mkdir(parents=True)
+        (solo / "BingWallpapers/preferences.json").write_text(json.dumps(
+            dict(Feeds={"loc": True}, Resolution="highest", Folder=str(home / "pictures"))))
+        print("Single source", flush=True)
+        check_window(dict(env, LOCALAPPDATA=str(solo)))
     run("--background")
     assert not ticket.exists()
     state.mkdir(parents=True, exist_ok=True)
