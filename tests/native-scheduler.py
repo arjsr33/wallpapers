@@ -30,6 +30,11 @@ def check_window(env):
                 if hwnd and user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value == app.pid:
                     if any(user.SendMessageW(hwnd, 0x7F, size, 0) for size in [0, 1, 2]):
                         print("Running Windows picker returned a window icon", flush=True)
+                        # A diagnostic observation on the hosted runner, never a performance gate.
+                        time.sleep(15)
+                        subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                                        f"Get-Process -Id {app.pid} | Select-Object WorkingSet64,PeakWorkingSet64,PrivateMemorySize64 | ConvertTo-Json"],
+                                       check=True, timeout=30)
                         return
                 time.sleep(0.1)
             raise AssertionError("No picker window with icon")
@@ -94,6 +99,16 @@ with tempfile.TemporaryDirectory() as profile:
         run("--wake", str(first))
         assert json.loads(ticket.read_text())["token"] == second
         print("Pause, resume and rejection of stale wake passed", flush=True)
+        if not windows:
+            # systemd-run forwards our private XDG profile to the real callback.
+            for _ in range(80):
+                time.sleep(0.25)
+                if json.loads(ticket.read_text())["token"] != second:
+                    break
+            successor = json.loads(ticket.read_text())["token"]
+            assert successor != second and registered(successor)
+            print("Real systemd callback fired and rearmed", flush=True)
+            second = successor
     finally:
         run("--disable")
     assert not ticket.exists() and not plan.exists() and not registered(second)

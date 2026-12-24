@@ -530,6 +530,9 @@ impl App {
                 }
                 Ok(Event::Folder(_, None)) => {}
                 Ok(Event::Files(files)) => {
+                    if self.tab != Page::Library {
+                        continue;
+                    }
                     self.local_gen = self.local_gen.wrapping_add(1);
                     self.jobs.local.clear();
                     self.files = files;
@@ -682,6 +685,7 @@ impl App {
                                 skipped += 1
                             }
                         }
+                        Err(_) if !active() => break,
                         Err(e) => errors.push(e.to_string()),
                     }
                 }

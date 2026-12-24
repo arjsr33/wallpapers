@@ -7,13 +7,13 @@ Made using the [Openverse API](https://docs.openverse.org/terms_of_service). Ope
 
 ## Download 2.3.0
 
-*(Release links target the upcoming `v2.3.0` tag; see [GitHub Releases](https://github.com/arjsr33/wallpapers/releases) for published versions including `v2.2.0`.)*
+[Release notes and earlier versions](https://github.com/arjsr33/wallpapers/releases)
 
 | System | x64 download | Get started |
 | --- | --- | --- |
 | Windows | [Wallpapers.exe](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/Wallpapers.exe) | Double-click the standalone EXE. Windows may show a publisher warning because the EXE lacks an Authenticode certificate. |
 | Debian and Ubuntu | [Debian package](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/wallpapers_2.3.0_amd64.deb) | Install and open **Wallpapers** from Applications. |
-| Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` for a per-user launcher and icons, or `bash install.sh --uninstall` to remove them. |
+| Other Linux desktops | [Portable Linux archive](https://github.com/arjsr33/wallpapers/releases/download/v2.3.0/Wallpapers-linux-x64.tar.gz) | Extract and run **Wallpapers**. Run `bash install.sh` for a per-user launcher and icons, or `bash install.sh --uninstall` to remove the portable installation and its Daily registration. Your photos and picker preferences stay on disk. |
 
 [Verify your download](docs/verification.md) using the release `SHA256SUMS` and its `SHA256SUMS.sigstore.json` Sigstore bundle.
 
@@ -94,7 +94,7 @@ wallpapers --licenses
 
 ## Build from source
 
-Requires stable Rust (2024 edition). Linux builds need a C toolchain, `pkg-config`, Bash, `tar`, `sha256sum` and `dpkg-deb`. Cross-compiling Windows executables from Linux requires `rustup target add x86_64-pc-windows-gnu` and `mingw-w64` (`x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-windres`).
+Requires stable Rust (2024 edition). Use Ubuntu 22.04 or a glibc 2.35 sysroot for distribution. Packaging checks both extracted binaries with `readelf` and rejects newer glibc requirements. Linux builds need a C toolchain, `pkg-config`, Bash, `tar`, `sha256sum` and `dpkg-deb`. Native MSVC builds use the Windows SDK resource compiler to embed the application icon. Cross-compiling Windows executables from Linux requires `rustup target add x86_64-pc-windows-gnu` and `mingw-w64` (`x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-windres`).
 
 ```sh
 cargo fmt --all -- --check

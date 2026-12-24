@@ -2,16 +2,21 @@
 
 All notable changes to Wallpapers are documented in this file.
 
-## [2.3.0] — Unreleased (Prepared on `codex/neon-comprehensive-audit`)
+## [2.3.0] — 2026-12-24
 
 ### Memory & Performance
-- Separated Browse sidebar thumbnails (`160 × 104`, ~66 KiB each) from a single on-demand focused hero preview (`960 × 540`) backed by a bounded 4 MiB compressed JPEG cache and a single prioritized sequential preview worker.
+- Separated Browse sidebar thumbnails (`128 × 84`, up to 42 KiB each) from a single on-demand focused hero preview (`840 × 480`) backed by a bounded 1 MiB compressed preview cache and a single prioritized sequential preview worker.
 - Shared a single `ureq::Agent` across the desktop app lifecycle to reuse TLS root stores and HTTP keep-alive connections.
 - Resized the in-app header logo texture from `256 × 256` to `80 × 80` and released local Library preview textures when leaving the Library tab.
 - Replaced synchronous Library preview decoding on the UI thread with an asynchronous cancellable worker.
 - Stream-filtered large historical Bing archive JSON arrays during deserialization instead of buffering thousands of entries in RAM.
 - Switched release compilation to `opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, and removed the `-C opt-level=1 -C lto=off` override in `packaging/publish.sh`, reducing binary and package sizes substantially.
 - Removed the unused direct `libloading` Linux dependency from `Cargo.toml`.
+
+- Coalesced repeated requests, guarded results by catalog, photo and selection, and moved cleanup inspection off the UI thread. Navigation stays locked while a download is ending.
+- Added reduced-resolution JPEG decoding for large Library previews, bounded glibc arenas and HTTP connection reuse, and streamed ledger I/O. Folder rotation skips unrelated download records.
+- Required the glibc 2.35 baseline in Linux packaging, embedded icons on Windows MSVC and GNU builds, and added isolated installer and scheduler tests.
+- Tied the portable Linux uninstaller to the executable owning the login command and timer. An unsuccessful timer removal leaves the executable available for a retry.
 
 ### Wallpaper Providers & Bing
 - Distinguished official provider daily picks (`Provider daily pick`) from date-based collection selections (`Wallpapers date pick`) across the UI and sidecar metadata.

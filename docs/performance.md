@@ -1,59 +1,32 @@
-# Performance & Memory Benchmarks
+# Memory and response time
 
-All measurements below compare the published **Wallpapers 2.2.0** Linux x86-64 executable against **Wallpapers 2.3.0** built on the same machine under identical isolated workloads.
+## Release candidate comparison
 
-## Test Environment
+On 24 December 2026 we compared published Linux 2.2.0 (`66b8ed2`), the first 2.3.0 audit build (`e6974b9`) and the [optimized Linux candidate](https://github.com/arjsr33/wallpapers/actions/runs/51586670590) (`0bd2cbe`). The measurements below predate a small change to cancellation messages and discarding off-screen scans. Other workloads can exceed these measurements.
 
-- **OS:** Ubuntu 26.04.1 LTS (`x86_64`), glibc 2.43
-- **Compiler:** `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1`
-- **Release profile (2.3.0):** `opt-level = "s"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`
-- **GUI Display Server:** Isolated headless `gnome-shell --headless --no-x11 --virtual-monitor 1440x1000` (Wayland)
-- **Measurement tools:** GNU `/usr/bin/time -f '%M %e'` for CLI/worker peak RSS; `/proc/<pid>/status` (`VmRSS`, `VmHWM`, `RssAnon`, `RssFile`, `RssShmem`), `/proc/<pid>/smaps_rollup` (`Pss`, `Private_Clean+Private_Dirty`, `Shared_Clean+Shared_Dirty`), and `/proc/<pid>/stat` (`utime + stime`) for GUI workloads. All MiB figures use 1,024 KiB per MiB.
+| Workload, MiB | 2.2.0 | First audit build | Optimized candidate |
+| --- | ---: | ---: | ---: |
+| Between scheduled jobs with picker and tray closed | 0 | 0 | 0 |
+| Disabled sign-in invocation, peak RSS | 6.92 | 8.64 | 6.16 |
+| No work due, peak RSS | 7.89 | 9.47 | 7.12 |
+| One Library of Congress download, Daily peak RSS | 11.80 | 11.29 | 9.28 |
+| One source at 15 seconds, RSS | 42.90 | 40.23 | 34.93 |
+| One source at 15 seconds, PSS | 36.22 | 33.56 | 28.26 |
+| All sources at 45 seconds, RSS | 71.80 | 48.24 | 39.71 |
+| All sources at 45 seconds, PSS | 65.05 | 41.60 | 30.23 |
+| All sources, peak RSS | 80.04 | 51.38 | 43.03 |
+| Rapid selection of six 3840 × 2160 baseline JPEGs, peak RSS | Unmeasured | 88.05 | 35.05 |
 
-## Summary Comparison (2.2.0 vs 2.3.0)
+RSS counts every resident page, including shared libraries. PSS divides the cost of shared pages between processes, so another program using the same pages can lower PSS. The 30 MiB single-source RSS target remains unmet. There is no Wallpapers process between scheduled jobs with the picker and optional tray closed. System scheduler and desktop memory are outside this measurement.
 
-| Metric | Wallpapers 2.2.0 | Wallpapers 2.3.0 | Improvement |
-| --- | --- | --- | --- |
-| Idle background RAM (picker & tray closed) | 0.0 MiB (0 processes) | 0.0 MiB (0 processes) | Preserved |
-| Daily off (`--background`, peak RSS) | 6.96 MiB (7,132 KiB) | 6.04 MiB (6,184 KiB) | -13.3% |
-| No work due (`--background`, peak RSS) | 7.90 MiB (8,092 KiB) | 7.11 MiB (7,280 KiB) | -10.0% |
-| Daily sync, 1 photo (`--job`, peak RSS) | 11.53 MiB (11,808 KiB) | 9.43 MiB (9,656 KiB) | -18.2% (<10 MiB goal met) |
-| 4K+ single download (`loc` 4725×6021, peak RSS) | 10.98 MiB (11,244 KiB) | 9.05 MiB (9,268 KiB) | -17.6% |
-| All providers listing (`--providers all --dry-run`, peak RSS) | 16.94 MiB (17,348 KiB) | 13.36 MiB (13,680 KiB) | -21.1% |
-| Historical Bing 13-market archive (peak RSS) | 13.59 MiB (13,916 KiB) | 8.96 MiB (9,176 KiB) | -34.1% |
-| Wallpaper rotation (2-file folder, peak RSS) | 9.90 MiB (10,140 KiB) | 8.36 MiB (8,556 KiB) | -15.6% |
-| Wallpaper rotation (2,000-file folder, peak RSS / time) | 10.36 MiB / 0.09 s | 8.61 MiB / 0.05 s | -16.9% RAM / -44% time |
-| Picker, 1 source (`loc`, 15s settled RSS / Peak RSS) | 42.25 / 43.81 MiB | 35.84 / 36.50 MiB | -15.2% / -16.7% |
-| Picker, 1 source (`loc`, 15s PSS / Private) | 35.48 / 31.91 MiB | 26.44 / 20.26 MiB | -25.5% / -36.5% |
-| Picker, all 14 sources (45s settled RSS / Peak RSS) | 70.79 / 76.99 MiB | 46.11 / 47.46 MiB | -34.9% / -38.4% |
-| Picker, all 14 sources (45s settled PSS / Private) | 63.99 / 60.42 MiB | 36.63 / 30.41 MiB | -42.8% / -49.7% |
-| Picker, all 14 sources (45s settled `RssAnon`) | 47.33 MiB (48,464 KiB) | 26.88 MiB (27,520 KiB) | -43.2% |
-| Picker CPU time to load all 14 sources (0–45s) | 1.77 s | 0.71 s | -59.9% |
-| Picker idle CPU usage (30–45s after settling) | 0.00% | 0.00% | Preserved |
-| CLI startup (`--version`) | ~50 ms | 50.8 ms | Equivalent |
-| Linux executable size (uncompressed) | 22.93 MiB (24,046,032 B) | 13.11 MiB (13,748,800 B) | -42.8% |
-| Portable Linux archive (`.tar.gz`) | 7.99 MiB (8,374,612 B) | 5.64 MiB (5,915,975 B) | -29.4% |
-| Debian package (`.deb`) | 8.52 MiB (8,934,164 B) | 5.94 MiB (6,231,366 B) | -30.3% |
-| Windows `Wallpapers.exe` size & native RAM | 21.68 MiB (22,736,896 B) / Untested | Untested (requires MinGW or native Windows runner) | — |
+## Method
 
-## Understanding the Memory Breakdown
+- Ubuntu 26.04.1 x86-64 host. The portable 2.3.0 distribution is built on Ubuntu 22.04. Each run uses a fresh profile.
+- For the picker, run a headless GNOME Wayland session with a 1440 × 1000 virtual monitor and the default window size. Sample `VmRSS` and `VmHWM` from `/proc/PID/status` and `Pss` from `/proc/PID/smaps_rollup`. Divide KiB by 1,024. The Library selection test uses Xvfb with a 1100 × 800 display and six synthetic baseline JPEGs.
+- For the worker, measure peak RSS using GNU time and a fresh Library of Congress Daily plan. Inert scheduling commands keep the benchmark isolated. Separate CI jobs exercise actual OS alarms.
+- To see preview timings, launch with `WALLPAPERS_BENCH=1` and capture stderr. In the optimized candidate, the complete catalog arrived at 4.26 seconds, the focused preview reached the UI at 4.65 seconds, and all 14 thumbnails arrived by 10.93 seconds. Older builds have no preview instrumentation. Live providers can return different images and take different amounts of time.
+- Interleave three live runs per build with `--providers all --date 2026-12-22 --quality highest --dry-run`. Every run reported 14 photos from 26 of 28 feeds. Median times were 3.14, 3.48 and 3.38 seconds respectively. These runs measure listing latency only. They do not establish that every provider offers an image on every date.
 
-Linux `VmRSS` includes shared OS libraries (`RssFile`, ~12.3 MiB) and Wayland shared framebuffer mappings (`RssShmem`, ~6.9 MiB). Looking at the private application footprint on the full 14-channel gallery:
-- **Private memory (`Private_Clean + Private_Dirty`)** dropped from **60.42 MiB** to **30.41 MiB** (-49.7%).
-- **PSS (Proportional Set Size)** dropped from **63.99 MiB** to **36.63 MiB** (-42.8%, below the 40 MiB full-gallery target).
-- **Single-source PSS** dropped from **35.48 MiB** to **26.44 MiB** (-25.5%, below the 30 MiB minimal-picker target).
-- **Daily single-photo background sync peak RSS** dropped from **11.53 MiB** to **9.43 MiB** (-18.2%, below the 10 MiB background target).
+## Changes affecting memory
 
-## Why the Optimizations Worked
-
-1. **Separated thumbnails from the hero preview (`src/ui/mod.rs`):** Version 2.2.0 decoded and kept up to 14 simultaneous `1000 × 565` RGBA textures (~2.26 MiB each = ~31 MiB) in RAM even though 13 were only drawn at `78 × 50`. Version 2.3.0 keeps `160 × 104` thumbnails (~66 KiB each), **one** focused `960 × 540` hero texture (~2 MiB), and a 4 MiB bounded compressed-JPEG cache.
-2. **Single sequential preview decoder:** Eliminated the ~6 MiB dual-decoder transient spike while prioritizing the focused hero image first.
-3. **Shared `ureq::Agent`:** Reuses one `rustls::ClientConfig` root certificate store and HTTP keep-alive connection pool across catalog, probe, preview, and download operations.
-4. **Stream-filtered historical Bing archive (`src/bing.rs`):** Filters entries during JSON array deserialization instead of buffering thousands of historical records, cutting 13-market historical peak RSS by 34.1%.
-5. **Release profile tuning (`Cargo.toml`, `packaging/publish.sh`):** Enabled `opt-level = "s"`, `lto = "thin"`, and `codegen-units = 1` instead of `-C opt-level=1 -C lto=off`, reducing executable size by 42.8% and cutting cold mapped code/page footprint.
-
-## Remaining Untested Environments
-
-- Native Windows 10/11 x64 working set, Task Scheduler wake/resume, multi-monitor `IDesktopWallpaper`, and `Wallpapers.exe` binary size (build host lacked `mingw-w64` and native Windows).
-- Real systemd user timer firing across suspend/resume and login/logout on live Linux desktop sessions (tested via isolated stubs in `tests/scheduler.rs`).
-- Multi-display mixed-DPI scaling under live X11 and Wayland compositors.
+2.2.0 used two preview workers and up to four non-Bing workers, plus Bing batches. Version 2.3.0 uses sequential thumbnails, at most three non-Bing workers and separate Bing batches. A bounded cache and one focused texture replace a collection of full previews. The Library downsamples supported JPEGs during decode. Other image formats and multi-display composition can still need large temporary buffers. See [architecture](architecture.md) for the limits and scheduling model.
