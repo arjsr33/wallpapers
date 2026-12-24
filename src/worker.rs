@@ -51,7 +51,7 @@ fn phase(p: &Plan, hour: u32) -> String {
     };
     let source = p.source_at(hour);
     format!(
-        "{}-{part}-{source:?}-{:?}-{}-{}-{}-{}-{:?}",
+        "{}-{part}-{source:?}-{:?}-{}-{}-{}-{}-{:?}-{}",
         if source == Source::Today || p.scheduled {
             today().to_string()
         } else {
@@ -62,7 +62,8 @@ fn phase(p: &Plan, hour: u32) -> String {
         p.folder.display(),
         p.quality,
         p.different,
-        p.feeds
+        p.feeds,
+        p.include_subfolders
     )
 }
 fn needs_sync(s: &Status, t: i64) -> bool {
@@ -126,6 +127,11 @@ pub fn job() -> Result<()> {
     scheduled(None)
 }
 
+enum RunOutcome {
+    Done,
+    Busy,
+}
+
 fn scheduled(token: Option<u64>) -> Result<()> {
     if Plan::load().is_none() || paused() {
         return Ok(());
@@ -145,12 +151,16 @@ fn scheduled(token: Option<u64>) -> Result<()> {
             && Plan::load().as_ref() == Some(&p)
     };
     let result = run_once(&p, revision, &active);
+    if matches!(result, Ok(RunOutcome::Busy)) {
+        // Another worker holds job.lock and will arm the next schedule when done.
+        return Ok(());
+    }
     // Recheck after network I/O. A save, manual step or pause may have
     // installed a newer alarm while this job was running.
     let _guard = schedule::guard()?;
     if active() && schedule::pending() == ticket {
         let due = match &result {
-            Ok(()) => schedule::next_local(&p, &status()),
+            Ok(_) => schedule::next_local(&p, &status()),
             Err(_) => now() + 300,
         };
         if let Err(e) = schedule::arm(due) {
@@ -158,13 +168,15 @@ fn scheduled(token: Option<u64>) -> Result<()> {
             return Err(e);
         }
     }
-    result
+    result.map(|_| ())
 }
-fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<()> {
-    let _lease = lock("job.lock")?;
+fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<RunOutcome> {
+    let Some(_lease) = try_lock("job.lock")? else {
+        return Ok(RunOutcome::Busy);
+    };
     let _pid = Marker::create("task.pid")?;
     if !current() {
-        return Ok(());
+        return Ok(RunOutcome::Done);
     }
     let mut s = status();
     let t = now();
@@ -175,7 +187,7 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<()> 
         put("service-v2.json", &s)?;
     }
     if battery || !run_due(p, &s, hour, t) {
-        return Ok(());
+        return Ok(RunOutcome::Done);
     }
     let active = || current() && (!p.battery || !platform::battery());
     let current_phase = phase(p, hour);
@@ -195,14 +207,16 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<()> 
         s.sync_day = sync_day;
     }
     if !active() {
-        return Ok(());
+        return Ok(RunOutcome::Done);
     }
     if p.set_desktop && (s.phase != current_phase || s.due <= t || changed || refresh) {
         let prior: Cursor = get("display-v2.json");
         let elapsed = now() - prior.time;
         let interval = p.rotation_minutes.map(|m| i64::from(m) * 60);
+        let missing = !prior.current.as_os_str().is_empty() && !prior.current.is_file();
         if prior.phase != current_phase
             || prior.time == 0
+            || missing
             || interval.is_some_and(|v| elapsed >= v || elapsed < 0)
             || changed
         {
@@ -232,7 +246,7 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<()> 
     if p.auto_update && active() && now() - get::<update::Update>("update.json").checked >= 86400 {
         update::run()?;
     }
-    Ok(())
+    Ok(RunOutcome::Done)
 }
 // Today's list changes only when another region is downloaded.
 // Local collections can also be changed by other programs between jobs.
@@ -292,6 +306,7 @@ pub fn step(direction: i32) -> Result<PathBuf> {
             source: Source::Folder,
             folder: prefs.folder,
             rotation_minutes: Some(60),
+            include_subfolders: prefs.include_subfolders,
             ..Plan::default()
         };
         return library::rotate(

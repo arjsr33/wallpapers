@@ -15,7 +15,10 @@ use anyhow::{Context, Result, bail, ensure};
 use config::*;
 use std::path::PathBuf;
 
-const HELP: &str = "Wallpapers 2.2.0
+const HELP: &str = concat!(
+    "Wallpapers ",
+    env!("CARGO_PKG_VERSION"),
+    "
 Run without arguments to open the desktop app.
   --date YYYY-MM-DD | --pick-date | -d, --days 1..8
   --providers all|bing|nasa|wikimedia|aapod2|earth|wikipedia|openverse|
@@ -26,7 +29,10 @@ Run without arguments to open the desktop app.
   -o, --output DIRECTORY            Destination
   --dry-run  --metadata  --overwrite  --include-non-wallpaper
   --next  --previous  --toggle-pause  --disable
-  --check-update                    Download the verified new package if available";
+  --check-update                    Download the verified new package if available
+  --licenses                        Export third-party notices to the data directory
+  --version                         Print application version"
+);
 
 fn cli(args: Vec<String>) -> Result<()> {
     let mut prefs = Preferences::load();

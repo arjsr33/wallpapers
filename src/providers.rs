@@ -35,7 +35,7 @@ impl Category {
 // Each channel has its own durable ID prefix for the library and daily ledger.
 // Missing switches in a 2.1 schedule must stay off when new sources are added.
 macro_rules! channels {
-    ($($kind:ident, $key:ident, $prefix:literal, $name:literal, $description:literal, $category:expr;)+) => {
+    ($($kind:ident, $key:ident, $prefix:literal, $name:literal, $description:literal, $category:expr, $editorial:literal;)+) => {
         #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
         pub enum Provider { $($kind,)+ }
         impl Provider {
@@ -43,6 +43,10 @@ macro_rules! channels {
             pub fn label(self)->&'static str {match self {$(Self::$kind=>$name,)+}}
             pub fn description(self)->&'static str {match self {$(Self::$kind=>$description,)+}}
             pub fn category(self)->Option<Category>{match self {$(Self::$kind=>$category,)+}}
+            pub fn is_editorial(self)->bool{match self {$(Self::$kind=>$editorial,)+}}
+            pub fn selection_kind(self)->&'static str{
+                if self.is_editorial() { "Provider daily pick" } else { "Wallpapers date pick" }
+            }
             pub fn id(self,day:Date)->String{
                 let prefix=match self {$(Self::$kind=>$prefix,)+};
                 format!("{prefix}-{}",day.format("%Y%m%d"))
@@ -64,20 +68,20 @@ macro_rules! channels {
 }
 use Category::*;
 channels! {
-    Bing,bing,"Bing","Bing","Bing homepage",None;
-    Nasa,nasa,"NASA","NASA","NASA Astronomy Picture of the Day",None;
-    Wikimedia,wikimedia,"Wikimedia","Wikimedia","Wikimedia Commons Picture of the Day",None;
-    Aapod,aapod,"AAPOD2","AAPOD2","AAPOD2 · amateur astrophotography",None;
-    Earth,earth,"Earth","NASA Earth","NASA Earth Observatory",None;
-    Wikipedia,wikipedia,"Wikipedia","Wikipedia","English Wikipedia Picture of the Day",None;
-    OvNature,ovnature,"OVNature","Openverse","Openverse · nature and landscapes",Some(Nature);
-    OvWildlife,ovwildlife,"OVWildlife","Openverse","Openverse · wildlife",Some(Wildlife);
-    Inaturalist,inaturalist,"iNaturalist","iNaturalist","iNaturalist · wildlife",Some(Wildlife);
-    OvCities,ovcities,"OVCities","Openverse","Openverse · cities",Some(Cities);
-    Library,loc,"LoC","Library of Congress","Library of Congress",Some(Cities);
-    Met,met,"Met","The Met","The Metropolitan Museum of Art",Some(Art);
-    Cleveland,cleveland,"Cleveland","Cleveland Museum of Art","Cleveland Museum of Art",Some(Art);
-    OpenArt,openart,"OpenArt","Open Art Archive","Open Art Archive · artwork of the day",Some(Art);
+    Bing,bing,"Bing","Bing","Bing homepage · official daily photo",None,true;
+    Nasa,nasa,"NASA","NASA","NASA Astronomy Picture of the Day · official daily photo",None,true;
+    Wikimedia,wikimedia,"Wikimedia","Wikimedia","Wikimedia Commons Picture of the Day · official daily photo",None,true;
+    Aapod,aapod,"AAPOD2","AAPOD2","AAPOD2 · amateur astrophotography · official daily photo",None,true;
+    Earth,earth,"Earth","NASA Earth","NASA Earth Observatory · official daily photo",None,true;
+    Wikipedia,wikipedia,"Wikipedia","Wikipedia","English Wikipedia Picture of the Day · official daily photo",None,true;
+    OvNature,ovnature,"OVNature","Openverse","Openverse · nature and landscapes (date-based collection pick)",Some(Nature),false;
+    OvWildlife,ovwildlife,"OVWildlife","Openverse","Openverse · wildlife (date-based collection pick)",Some(Wildlife),false;
+    Inaturalist,inaturalist,"iNaturalist","iNaturalist","iNaturalist · wildlife (date-based collection pick)",Some(Wildlife),false;
+    OvCities,ovcities,"OVCities","Openverse","Openverse · cities (date-based collection pick)",Some(Cities),false;
+    Library,loc,"LoC","Library of Congress","Library of Congress (date-based collection pick)",Some(Cities),false;
+    Met,met,"Met","The Met","The Metropolitan Museum of Art (date-based collection pick)",Some(Art),false;
+    Cleveland,cleveland,"Cleveland","Cleveland Museum of Art","Cleveland Museum of Art (date-based collection pick)",Some(Art),false;
+    OpenArt,openart,"OpenArt","Open Art Archive","Open Art Archive · official artwork of the day",Some(Art),true;
 }
 pub fn photo_key(id: &str) -> String {
     format!("{}:{id}", Provider::for_id(id).label().to_lowercase())
@@ -94,6 +98,9 @@ impl Feeds {
     }
     pub fn has_openverse(self) -> bool {
         self.ovnature || self.ovwildlife || self.ovcities
+    }
+    pub fn count(self) -> usize {
+        Provider::ALL.iter().filter(|&&p| self.enabled(p)).count()
     }
     pub fn category(c: Category) -> Self {
         let mut f = Self::none();
@@ -156,15 +163,15 @@ impl Feeds {
     }
 }
 
-fn get(http: &ureq::Agent, url: &str) -> Result<String> {
-    let res = http.get(url).timeout(Timeout::from_secs(15)).call()?;
+pub(crate) fn get(http: &ureq::Agent, url: &str) -> Result<String> {
+    let res = bing::get_retry(http, url, Timeout::from_secs(15), &[])?;
     let mut data = String::new();
     res.into_reader()
         .take(3_000_000)
         .read_to_string(&mut data)?;
     Ok(data)
 }
-fn source_url(s: &str, hosts: &[&str]) -> Result<String> {
+pub(crate) fn source_url(s: &str, hosts: &[&str]) -> Result<String> {
     let u = url::Url::parse(s)?;
     ensure!(
         u.scheme() == "https"
@@ -180,10 +187,13 @@ fn source_url(s: &str, hosts: &[&str]) -> Result<String> {
 fn wikimedia_json(day: Date, body: &str) -> Result<Option<Photo>> {
     let data: serde_json::Value = serde_json::from_str(body)?;
     let item = &data["image"];
-    let filename = item["title"]
-        .as_str()
-        .context("Picture not yet published")?
-        .trim_start_matches("File:");
+    let Some(raw_title) = item["title"].as_str() else {
+        if day < today() && data.is_object() {
+            return Ok(None);
+        }
+        bail!("Picture not yet published");
+    };
+    let filename = raw_title.trim_start_matches("File:");
     let Some((name, ext)) = filename.rsplit_once('.') else {
         return Ok(None);
     };
@@ -207,10 +217,12 @@ fn wikimedia_json(day: Date, body: &str) -> Result<Option<Photo>> {
         item["file_page"].as_str().context("Missing photo page")?,
         &["commons.wikimedia.org"],
     )?;
-    let artist = item["artist"]["text"]
-        .as_str()
-        .or_else(|| item["artist"]["name"].as_str())
-        .unwrap_or("See source for credits");
+    let artist = plain_text(
+        item["artist"]["text"]
+            .as_str()
+            .or_else(|| item["artist"]["name"].as_str())
+            .unwrap_or("See source for credits"),
+    );
     let license = item["license"]["type"]
         .as_str()
         .unwrap_or("See file page for license");
@@ -236,7 +248,7 @@ fn wikimedia(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
 
 // NASA's dated pages can redirect to the front page. Validate the visible
 // publication date and read only the hero photo, never the related articles.
-fn plain_text(raw: &str) -> String {
+pub(crate) fn plain_text(raw: &str) -> String {
     let mut out = String::new();
     let mut inside = false;
     for c in raw.chars() {
@@ -249,7 +261,10 @@ fn plain_text(raw: &str) -> String {
     }
     out.replace("&amp;", "&")
         .replace("&#8211;", "–")
+        .replace("&#8212;", "—")
         .replace("&#8217;", "’")
+        .replace("&#8220;", "“")
+        .replace("&#8221;", "”")
         .replace("&nbsp;", " ")
         .replace("&#039;", "'")
         .replace("&quot;", "\"")
@@ -336,12 +351,24 @@ fn nasa_html(day: Date, body: &str, page: &str) -> Result<Option<Photo>> {
         .and_then(|(h, _)| h.rsplit_once('>'))
         .map(|(_, t)| plain_text(t))
         .filter(|t| !t.is_empty())
-        .unwrap_or("Astronomy Picture of the Day".into());
+        .unwrap_or_else(|| "Astronomy Picture of the Day".into());
     let original = hero
         .split("href=\"")
         .skip(1)
         .filter_map(|s| s.split_once('"').map(|a| a.0))
-        .find(|v| v.starts_with("https://assets.science.nasa.gov/content/dam/science/"));
+        .find(|v| v.starts_with("https://assets.science.nasa.gov/content/dam/science/"))
+        .map(str::to_owned)
+        .or_else(|| {
+            // Interactive/rollover APOD pages expose dynamicimage URLs in the hero instead
+            // of a direct content/dam href; map back to the underlying original asset.
+            hero.split("https://assets.science.nasa.gov/dynamicimage/assets/science/cds/apod/")
+                .nth(1)
+                .and_then(|rest| rest.split(['"', '\'', '?', ' ', '&']).next())
+                .filter(|path| !path.is_empty())
+                .map(|path| {
+                    format!("https://assets.science.nasa.gov/content/dam/science/cds/apod/{path}")
+                })
+        });
     let Some(original) = original else {
         if hero.contains("youtube")
             || hero.contains("<video")
@@ -352,7 +379,7 @@ fn nasa_html(day: Date, body: &str, page: &str) -> Result<Option<Photo>> {
         }
         bail!("No downloadable NASA original on {day}");
     };
-    nasa_photo(day, page, original, title, credit)
+    nasa_photo(day, page, &original, title, credit)
 }
 fn nasa_photo(
     day: Date,
@@ -421,9 +448,10 @@ fn aapod(day: Date, data: &serde_json::Value) -> Result<Option<Photo>> {
         field("assetUrl")?,
         &["images.squarespace-cdn.com", "static1.squarespace.com"],
     )?;
+    let clean_path = src.split('?').next().unwrap_or(&src).to_ascii_lowercase();
     if ![".jpeg", ".jpg", ".png"]
         .iter()
-        .any(|ext| src.to_lowercase().ends_with(ext))
+        .any(|ext| clean_path.ends_with(ext))
     {
         return Ok(None);
     }
@@ -556,6 +584,7 @@ pub fn catalog(
         } else {
             serde_json::Value::Null
         };
+        let mut session = collections::SessionCache::default();
         Ok::<_, anyhow::Error>(
             dates
                 .iter()
@@ -566,7 +595,7 @@ pub fn catalog(
                         Provider::Aapod => aapod(d, &posts),
                         Provider::Earth => earth(d, &listing),
                         Provider::Bing => unreachable!(),
-                        other => collections::daily(http, d, other),
+                        other => collections::daily(http, d, other, &mut session),
                     };
                     if let Ok(Some(p)) = &mut result
                         && p.dimensions.is_none()
@@ -587,7 +616,7 @@ pub fn catalog(
         .collect();
     let queue = std::sync::Mutex::new(providers.iter().copied());
     std::thread::scope(|scope| {
-        let jobs = (0..providers.len().min(4))
+        let jobs = (0..providers.len().min(3))
             .map(|_| {
                 scope.spawn(|| {
                     let mut collected = Vec::new();
@@ -653,14 +682,14 @@ pub fn catalog(
                                     .push(format!("{} · no still image for {d}", provider.label()));
                             }
                         }
-                        if let Some(p) = photo {
-                            if !result.photos.iter().any(|old| {
+                        if let Some(p) = photo
+                            && !result.photos.iter().any(|old| {
                                 old.day == p.day
                                     && old.assets[0].split('?').next()
                                         == p.assets[0].split('?').next()
-                            }) {
-                                result.photos.push(p);
-                            }
+                            })
+                        {
+                            result.photos.push(p);
                         }
                     }
                     Err(e) => {
@@ -705,6 +734,17 @@ mod tests {
         let photo = nasa_html(day, &article, "").unwrap().unwrap();
         assert_eq!(photo.title, "A & B");
         assert_eq!(photo.provider, Provider::Nasa);
+        let rollover = body.replace(
+            "<iframe></iframe>",
+            r#"<img src="https://assets.science.nasa.gov/dynamicimage/assets/science/cds/apod/apod/2026/december/winter_ngc2264.jpg?w=864&amp;h=1282&amp;fit=clip">"#,
+        );
+        let interactive = nasa_html(day, &rollover, "https://apod.nasa.gov/apod/ap261221.html")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            interactive.assets[0],
+            "https://assets.science.nasa.gov/content/dam/science/cds/apod/apod/2026/december/winter_ngc2264.jpg"
+        );
     }
     #[test]
     fn aapod_uses_publication_date_and_credits_the_photographer() {
@@ -738,5 +778,7 @@ mod tests {
         data["image"]["image"]["source"] =
             json!("https://upload.wikimedia.org.example.com/Blue_lake.jpg");
         assert!(wikimedia_json(today(), &data.to_string()).is_err());
+        let past = Date::from_ymd_opt(2025, 1, 1).unwrap();
+        assert!(wikimedia_json(past, r#"{"tfa":{}}"#).unwrap().is_none());
     }
 }

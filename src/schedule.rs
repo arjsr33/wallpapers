@@ -91,11 +91,15 @@ pub fn guard() -> Result<fs::File> {
 
 pub fn arm(at: i64) -> Result<()> {
     let prior = pending();
+    let mut token = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_nanos() as u64;
+    if token == 0 || Some(token) == prior.map(|w| w.token) {
+        token = prior.map_or(1, |w| w.token.wrapping_add(1)).max(1);
+    }
     let alarm = Wake {
         at: at.max(now() + 5),
-        token: SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_nanos() as u64,
+        token,
     };
     // Write the ticket before registering, so a fast callback can see it.
     put("next-wake.json", &alarm)?;
@@ -111,7 +115,7 @@ pub fn arm(at: i64) -> Result<()> {
     // need a distinct name while the previous service is still finishing.
     #[cfg(target_os = "linux")]
     if let Some(old) = prior
-        && old.at > now()
+        && old.token != alarm.token
     {
         let _ = cancel(old);
     }
@@ -149,6 +153,8 @@ fn install(w: Wake) -> Result<()> {
         "XDG_DATA_HOME",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_TYPE",
+        "DESKTOP_SESSION",
+        "DBUS_SESSION_BUS_ADDRESS",
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "XAUTHORITY",

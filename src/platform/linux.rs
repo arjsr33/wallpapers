@@ -1,11 +1,29 @@
 use super::*;
 use anyhow::{Context, bail};
-pub fn autostart(on: bool) -> Result<()> {
-    let file = env::var_os("XDG_CONFIG_HOME")
+use std::{ffi::CString, os::unix::ffi::OsStrExt, sync::OnceLock};
+
+fn autostart_file() -> PathBuf {
+    env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|f| f.is_absolute())
         .unwrap_or_else(|| home().join(".config"))
-        .join("autostart/bing-wallpapers-daily.desktop");
+        .join("autostart/bing-wallpapers-daily.desktop")
+}
+pub fn autostart_exists() -> bool {
+    autostart_file().exists()
+}
+pub(crate) fn escape_desktop_exec(exe: &str) -> String {
+    // Freedesktop Desktop Entry spec requires two levels of unescaping:
+    // string-value unescaping (\ -> \\) and quoted-argument unescaping (", $, `, \).
+    exe.replace('%', "%%")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+        .replace('\\', "\\\\")
+}
+pub fn autostart(on: bool) -> Result<()> {
+    let file = autostart_file();
     if !on {
         if file.exists() {
             fs::remove_file(file)?;
@@ -14,14 +32,47 @@ pub fn autostart(on: bool) -> Result<()> {
     }
     let exe = env::current_exe()?.display().to_string();
     ensure!(!exe.contains(['\n', '\r']), "Invalid executable path");
-    let exe = exe
-        .replace('%', "%%")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('$', "\\$")
-        .replace('`', "\\`")
-        .replace('\\', "\\\\");
-    write(&file,format!("[Desktop Entry]\nType=Application\nName=Wallpapers daily downloads\nExec=\"{exe}\" --background\nIcon=io.github.arjsr33.Wallpapers\nTerminal=false\n").as_bytes())
+    let exe = escape_desktop_exec(&exe);
+    write(
+        &file,
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Wallpapers daily downloads\nExec=\"{exe}\" --background\nIcon=io.github.arjsr33.Wallpapers\nTerminal=false\n"
+        )
+        .as_bytes(),
+    )
+}
+pub fn free_space(path: &Path) -> Option<u64> {
+    let cpath = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: cpath is a valid NUL-terminated path and stat points to valid writable storage.
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) };
+    if rc == 0 {
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    } else {
+        None
+    }
+}
+pub fn launcher_conflict() -> Option<String> {
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/share"));
+    let user_desktop = data.join("applications/io.github.arjsr33.Wallpapers.desktop");
+    let sys_exe = Path::new("/usr/bin/wallpapers");
+    if user_desktop.is_file() && sys_exe.is_file() {
+        let content = fs::read_to_string(&user_desktop).ok()?;
+        let exec = content
+            .lines()
+            .find_map(|l| l.strip_prefix("Exec="))
+            .unwrap_or("");
+        if !exec.contains("/usr/bin/wallpapers") {
+            return Some(format!(
+                "Per-user launcher ({}) overrides system package (/usr/bin/wallpapers). Run `bash install.sh --uninstall` from a portable folder to use the Debian package.",
+                user_desktop.display()
+            ));
+        }
+    }
+    None
 }
 pub fn pick(folder: &Path) -> Result<Option<PathBuf>> {
     let result = command("zenity")
@@ -123,15 +174,15 @@ fn span(paths: &[PathBuf], screens: &[Screen]) -> Result<PathBuf> {
             .into_rgb8();
         image::imageops::replace(&mut canvas, &img, (s.x - x) as i64, (s.y - y) as i64);
     }
-    let file = root().join("span.jpg");
+    let dest = stage_slot(99)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root())?;
     image::codecs::jpeg::JpegEncoder::new_with_quality(
-        std::io::BufWriter::new(fs::File::create(&file)?),
+        std::io::BufWriter::new(tmp.as_file_mut()),
         93,
     )
     .encode_image(&canvas)?;
-    let staged = stage(&file, 99);
-    let _ = fs::remove_file(file);
-    staged
+    tmp.persist(&dest)?;
+    Ok(dest)
 }
 fn setting(schema: &str, name: &str, value: &str) -> Result<()> {
     let output = command("gsettings")
@@ -142,6 +193,40 @@ fn setting(schema: &str, name: &str, value: &str) -> Result<()> {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok(())
+}
+fn set_xfce(paths: &[PathBuf]) -> Result<()> {
+    let list = command("xfconf-query")
+        .args(["-c", "xfce4-desktop", "-l"])
+        .output()
+        .context("XFCE wallpaper changes require xfconf-query")?;
+    ensure!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let mut props: Vec<String> = String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .filter(|l| l.ends_with("/last-image"))
+        .map(str::to_owned)
+        .collect();
+    props.sort();
+    ensure!(
+        !props.is_empty(),
+        "No XFCE desktop backdrop properties found"
+    );
+    for (i, prop) in props.iter().enumerate() {
+        let file = &paths[i % paths.len()];
+        let out = command("xfconf-query")
+            .args(["-c", "xfce4-desktop", "-p", prop, "-s"])
+            .arg(file)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
     Ok(())
 }
 pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
@@ -160,8 +245,12 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
         } else {
             let uris = paths
                 .iter()
-                .map(|p| url::Url::from_file_path(p).unwrap().to_string())
-                .collect::<Vec<_>>();
+                .map(|p| {
+                    url::Url::from_file_path(p)
+                        .map(|u| u.to_string())
+                        .map_err(|_| anyhow::anyhow!("Invalid file path"))
+                })
+                .collect::<Result<Vec<_>>>()?;
             let js = format!(
                 "var urls={}; var ds=desktops(); for(var i=0;i<ds.length;i++) {{var d=ds[i];d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=['Wallpaper','org.kde.image','General'];d.writeConfig('Image',urls[d.screen%urls.length]);}}",
                 serde_json::to_string(&uris)?
@@ -182,6 +271,9 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
             );
         }
         return Ok(());
+    }
+    if desktop.contains("xfce") {
+        return set_xfce(paths);
     }
     let mate = desktop.contains("mate");
     let schema = if desktop.contains("cinnamon") {
@@ -221,6 +313,27 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+static TRAY_ICON: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
+fn cached_tray_icon() -> Vec<ksni::Icon> {
+    TRAY_ICON
+        .get_or_init(|| {
+            let icon = image::load_from_memory(include_bytes!("../../assets/App.png"))
+                .expect("Bundled PNG icon is valid")
+                .thumbnail(32, 32)
+                .into_rgba8();
+            let mut data = icon.into_raw();
+            for pixel in data.as_chunks_mut::<4>().0 {
+                pixel.rotate_right(1);
+            }
+            vec![ksni::Icon {
+                width: 32,
+                height: 32,
+                data,
+            }]
+        })
+        .clone()
+}
+
 struct Tray;
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
@@ -230,19 +343,7 @@ impl ksni::Tray for Tray {
         "Wallpapers".into()
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let icon = image::load_from_memory(include_bytes!("../../assets/App.png"))
-            .unwrap()
-            .thumbnail(32, 32)
-            .into_rgba8();
-        let mut data = icon.into_raw();
-        for pixel in data.chunks_exact_mut(4) {
-            pixel.rotate_right(1)
-        }
-        vec![ksni::Icon {
-            width: 32,
-            height: 32,
-            data,
-        }]
+        cached_tray_icon()
     }
     fn activate(&mut self, _: i32, _: i32) {
         let _ = launch("");
@@ -275,4 +376,11 @@ pub fn tray() -> Result<()> {
 fn parse_screen() {
     let s = screen("1920/500x1080/280-1920+0").unwrap();
     assert_eq!((s.width, s.height, s.x, s.y), (1920, 1080, -1920, 0));
+}
+#[test]
+fn desktop_exec_escaping_handles_spaces_and_special_chars() {
+    assert_eq!(
+        escape_desktop_exec(r#"/home/a b/$dir/100%/"app"`\x"#),
+        r#"/home/a b/\\$dir/100%%/\\"app\\"\\`\\\\x"#
+    );
 }

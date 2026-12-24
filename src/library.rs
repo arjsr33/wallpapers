@@ -7,11 +7,15 @@ use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     hash::{Hash, Hasher},
     io::Read,
     path::{Path, PathBuf},
 };
+
+const MAX_SCAN_DEPTH: usize = 4;
+const MAX_SCAN_FILES: usize = 25_000;
 
 pub fn digest(path: &Path) -> Result<String> {
     let mut f = fs::File::open(path)?;
@@ -35,18 +39,21 @@ pub fn key(path: &Path) -> String {
         && name.get(10..11) == Some("_")
     {
         let body = name[11..].trim_end_matches("_verified");
-        if let Some((mut id, q)) = body.rsplit_once('_') {
-            if q == "Original"
+        if let Some((mut id, q)) = body.rsplit_once('_')
+            && (q == "Original"
                 || q == "UHD"
                 || q == "4K"
                 || q == "3840x2160"
-                || bing::SIZES.contains(&q)
+                || bing::SIZES.contains(&q))
+        {
+            if let Some((locale, rest)) = id.split_once('_')
+                && locale
+                    .split_once('-')
+                    .is_some_and(|(a, b)| (2..=3).contains(&a.len()) && b.len() == 2)
             {
-                if id.get(2..3) == Some("-") && id.get(5..6) == Some("_") {
-                    id = &id[6..]
-                }
-                return crate::providers::photo_key(id);
+                id = rest;
             }
+            return crate::providers::photo_key(id);
         }
     }
     path.display().to_string()
@@ -59,50 +66,75 @@ pub struct Item {
     pub modified: u64,
 }
 pub fn scan(folder: &Path) -> Result<Vec<Item>> {
+    scan_opts(folder, false)
+}
+pub fn scan_opts(folder: &Path, include_subfolders: bool) -> Result<Vec<Item>> {
     if !folder.exists() {
         return Ok(Vec::new());
     }
-    let mut photos = vec![];
-    for e in fs::read_dir(folder)?.flatten() {
-        let path = e.path();
-        if !matches!(
-            path.extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .as_str(),
-            "jpg" | "jpeg" | "jfif" | "png" | "bmp" | "gif" | "webp"
-        ) {
+    let mut photos = Vec::new();
+    let mut stack = vec![(folder.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            if depth == 0 {
+                return Err(fs::read_dir(&dir).unwrap_err().into());
+            }
             continue;
-        }
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') || !e.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let Ok(meta) = e.metadata() else { continue };
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & (2 | 4 | 1024) != 0 {
+        };
+        for e in entries.flatten() {
+            if photos.len() >= MAX_SCAN_FILES {
+                break;
+            }
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
                 continue;
             }
+            let Ok(ft) = e.file_type() else { continue };
+            let path = e.path();
+            if ft.is_dir() {
+                if include_subfolders && depth < MAX_SCAN_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            if !matches!(
+                path.extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "jpg" | "jpeg" | "jfif" | "png" | "bmp" | "gif" | "webp"
+            ) {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & (2 | 4 | 1024) != 0 {
+                    continue;
+                }
+            }
+            let Ok(time) = meta.modified() else { continue };
+            let day = name
+                .get(..10)
+                .filter(|_| name.get(10..11) == Some("_"))
+                .and_then(|s| bing::parse_date(s).ok())
+                .unwrap_or_else(|| chrono::DateTime::<Local>::from(time).date_naive());
+            photos.push(Item {
+                path,
+                day,
+                size: meta.len(),
+                modified: time
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            });
         }
-        let Ok(time) = meta.modified() else { continue };
-        let day = name
-            .get(..10)
-            .filter(|_| name.get(10..11) == Some("_"))
-            .and_then(|s| bing::parse_date(s).ok())
-            .unwrap_or_else(|| chrono::DateTime::<Local>::from(time).date_naive());
-        photos.push(Item {
-            path,
-            day,
-            size: meta.len(),
-            modified: time
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        })
     }
     photos.sort_unstable_by(|a, b| {
         b.day
@@ -140,6 +172,55 @@ impl Ledger {
     fn save(&self) -> Result<()> {
         put("downloads-v2.json", self)
     }
+    fn is_favorite(r: &Record, picks: &Picks) -> bool {
+        picks.favorites.contains(&key(&r.path))
+            || (!r.id.is_empty()
+                && picks
+                    .favorites
+                    .contains(&crate::providers::photo_key(&r.id)))
+    }
+    fn matches_owned_file(r: &Record, folder: &Path) -> Option<u64> {
+        if r.hash.len() != 64 || r.modified == 0 || r.path.parent() != Some(folder) {
+            return None;
+        }
+        if !r
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("png"))
+        {
+            return None;
+        }
+        let meta = fs::symlink_metadata(&r.path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        if stamp(&r.path) != u128::from(r.modified) {
+            return None;
+        }
+        if digest(&r.path).ok().as_deref() != Some(r.hash.as_str()) {
+            return None;
+        }
+        Some(meta.len())
+    }
+    pub fn eligible_for_expiry(&self, p: &Plan, picks: &Picks) -> Vec<(PathBuf, u64)> {
+        let Some(days) = p.delete_after_days else {
+            return Vec::new();
+        };
+        if !fs::symlink_metadata(&p.folder).is_ok_and(|d| d.is_dir()) {
+            return Vec::new();
+        }
+        let cutoff = now() - 86400 * i64::from(days);
+        let mut eligible = Vec::new();
+        for r in &self.records {
+            if !r.owned || r.saved > cutoff || Self::is_favorite(r, picks) {
+                continue;
+            }
+            if let Some(bytes) = Self::matches_owned_file(r, &p.folder) {
+                eligible.push((r.path.clone(), bytes));
+            }
+        }
+        eligible
+    }
     pub(crate) fn expire(
         &mut self,
         p: &Plan,
@@ -147,30 +228,33 @@ impl Ledger {
         active: &dyn Fn() -> bool,
     ) -> Result<usize> {
         let mut n = 0;
-        if let Some(days) = p.delete_after_days {
+        if let Some(days) = p.delete_after_days
+            && fs::symlink_metadata(&p.folder).is_ok_and(|d| d.is_dir())
+        {
             let cutoff = now() - 86400 * i64::from(days);
             for r in &mut self.records {
                 if !r.owned
                     || r.saved > cutoff
                     || r.path.parent() != Some(&p.folder)
-                    || picks.favorites.contains(&key(&r.path))
+                    || Self::is_favorite(r, picks)
                 {
                     continue;
                 }
                 if !active() {
                     break;
                 }
-                if fs::symlink_metadata(&p.folder).is_ok_and(|d| d.is_dir())
-                    && r.path.extension().is_some_and(|e| e == "jpg" || e == "png")
-                    && fs::symlink_metadata(&r.path).is_ok_and(|d| d.is_file())
-                    && stamp(&r.path) == u128::from(r.modified)
-                    && digest(&r.path)? == r.hash
-                    && active()
+                if Self::matches_owned_file(r, &p.folder).is_some() && active() {
+                    if fs::remove_file(&r.path).is_ok() {
+                        n += 1;
+                        r.owned = false;
+                    }
+                    // If remove_file fails (e.g. read-only file), leave file intact and do not abort sync.
+                } else if !r.path.exists()
+                    || fs::symlink_metadata(&r.path).is_ok_and(|m| !m.is_file())
+                    || stamp(&r.path) != u128::from(r.modified)
                 {
-                    fs::remove_file(&r.path)?;
-                    n += 1;
+                    r.owned = false;
                 }
-                r.owned = false;
             }
         }
         self.records
@@ -268,8 +352,8 @@ impl Ledger {
                 }
                 Err(e) => {
                     issues.push(e.to_string());
-                    if e.to_string().contains("limit") {
-                        // A full folder is not a transient download error.
+                    if e.to_string().contains("limit") || e.to_string().contains("disk space") {
+                        // A full folder or disk is not a transient download error.
                         retry = false;
                         feed_due = 0;
                         break;
@@ -320,7 +404,7 @@ pub fn playlist(
             Source::Custom => plan.custom_days,
             _ => 0,
         };
-        scan(&plan.folder)?
+        scan_opts(&plan.folder, plan.include_subfolders)?
             .into_iter()
             .filter(|f| {
                 let age = (day - f.day).num_days();
@@ -359,20 +443,25 @@ pub fn rotate(
     source: Source,
     active: &dyn Fn() -> bool,
 ) -> Result<Option<PathBuf>> {
+    let picks = Picks::load();
     let mut cursor: Cursor = get("display-v2.json");
+    let prev_current = cursor.current.clone();
     let reset = cursor.phase != phase;
     if reset {
         cursor.seed = now() as u64;
         cursor.current = PathBuf::new();
     }
+    let current_missing_or_hidden = !cursor.current.as_os_str().is_empty()
+        && (!cursor.current.is_file() || picks.hidden.contains(&key(&cursor.current)));
     if direction == 0
         && !reset
         && p.rotation_minutes.is_none()
         && !cursor.current.as_os_str().is_empty()
+        && !current_missing_or_hidden
     {
         return Ok(None);
     }
-    let items = playlist(p, source, ledger, &Picks::load(), today(), cursor.seed)?;
+    let mut items = playlist(p, source, ledger, &picks, today(), cursor.seed)?;
     let len = items.len();
     if len == 0 {
         return Ok(None);
@@ -381,12 +470,24 @@ pub fn rotate(
     if len == 1 && index.is_some() && direction == 0 {
         return Ok(None);
     }
-    let start = match (index, direction < 0) {
+    let mut start = match (index, direction < 0) {
         (Some(i), true) => (i + len - 1) % len,
         (Some(i), false) => (i + 1) % len,
         (None, true) => len - 1,
         _ => 0,
     };
+    // Re-seed when a shuffle cycle wraps so playlists do not repeat in identical order,
+    // and avoid immediately re-showing the previous wallpaper across wraps or phase changes.
+    if p.order == Order::Shuffle && len > 1 && direction >= 0 && index == Some(len - 1) {
+        cursor.seed = cursor
+            .seed
+            .wrapping_add(1)
+            .wrapping_mul(6364136223846793005);
+        items = playlist(p, source, ledger, &picks, today(), cursor.seed)?;
+        start = usize::from(items.first() == Some(&prev_current));
+    } else if reset && len > 1 && items.first() == Some(&prev_current) {
+        start = 1;
+    }
     let mut selected = vec![];
     let displays = if p.different {
         crate::platform::screens()?.len().max(1)
@@ -424,7 +525,6 @@ struct Manual {
     shown: BTreeSet<String>,
     older: Option<NaiveDate>,
 }
-use std::collections::BTreeSet;
 pub fn next_photo(
     p: &Preferences,
     market: &str,

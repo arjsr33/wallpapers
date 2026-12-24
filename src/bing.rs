@@ -9,6 +9,15 @@ use std::{
     path::{Path, PathBuf},
     time::Duration as Timeout,
 };
+
+pub const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PREVIEW_BYTES: u64 = 6 * 1024 * 1024;
+pub const USER_AGENT: &str = concat!(
+    "Wallpapers/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/arjsr33/wallpapers)"
+);
+
 pub const REGIONS: [(&str, &str); 16] = [
     ("all", "All regions"),
     ("en-US", "United States"),
@@ -59,10 +68,10 @@ pub fn normalize(q: &str) -> &str {
 pub fn quality_ok(q: &str) -> bool {
     matches!(normalize(q), "4k" | "original" | "highest") || SIZES.contains(&normalize(q))
 }
-pub fn labels(q: &str) -> Vec<&str> {
+pub fn labels(q: &str) -> &'static [&'static str] {
     match normalize(q) {
-        "4k" => vec!["UHD", "3840x2160", "4K"],
-        "highest" => vec![
+        "4k" => &["UHD", "3840x2160", "4K"],
+        "highest" => &[
             "UHD",
             "3840x2160",
             "4K",
@@ -70,8 +79,11 @@ pub fn labels(q: &str) -> Vec<&str> {
             "1920x1200",
             "1920x1080",
         ],
-        "original" => vec!["UHD"],
-        size => vec![size],
+        "original" => &["UHD"],
+        size => SIZES
+            .iter()
+            .position(|&s| s == size)
+            .map_or(&["UHD"], |i| &SIZES[i..=i]),
     }
 }
 pub fn matches_size(q: &str, (w, h): (u32, u32)) -> bool {
@@ -83,12 +95,71 @@ pub fn matches_size(q: &str, (w, h): (u32, u32)) -> bool {
 }
 pub fn client() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .user_agent("Wallpapers/2.2 (https://github.com/arjsr33/wallpapers)")
+        .user_agent(USER_AGENT)
         .timeout(Timeout::from_secs(25))
         .timeout_connect(Timeout::from_secs(8))
         .redirects(5)
         .build()
 }
+
+pub fn get_retry(
+    http: &ureq::Agent,
+    url: &str,
+    timeout: Timeout,
+    headers: &[(&str, &str)],
+) -> Result<ureq::Response> {
+    ensure!(url.starts_with("https://"), "Only HTTPS URLs are supported");
+    let mut attempt = 0u32;
+    loop {
+        let mut req = http.get(url).timeout(timeout);
+        for &(k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.call() {
+            Ok(resp) => {
+                ensure!(
+                    resp.get_url().starts_with("https://"),
+                    "Blocked redirect away from HTTPS"
+                );
+                return Ok(resp);
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let retryable = matches!(code, 429 | 500 | 502 | 503 | 504);
+                if retryable && attempt < 2 {
+                    let retry_after = resp
+                        .header("Retry-After")
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .map(|s| Timeout::from_secs(s.min(5)));
+                    if code == 429
+                        && resp
+                            .header("Retry-After")
+                            .and_then(|v| v.trim().parse::<u64>().ok())
+                            .is_some_and(|s| s > 5)
+                    {
+                        return Err(ureq::Error::Status(code, resp).into());
+                    }
+                    let delay = retry_after.unwrap_or_else(|| {
+                        Timeout::from_millis(if attempt == 0 { 400 } else { 1200 })
+                    });
+                    attempt += 1;
+                    std::thread::sleep(delay);
+                    continue;
+                }
+                return Err(ureq::Error::Status(code, resp).into());
+            }
+            Err(ureq::Error::Transport(t)) => {
+                if attempt < 2 {
+                    let delay = Timeout::from_millis(if attempt == 0 { 400 } else { 1200 });
+                    attempt += 1;
+                    std::thread::sleep(delay);
+                    continue;
+                }
+                return Err(ureq::Error::Transport(t).into());
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Photo {
     pub provider: Provider,
@@ -150,6 +221,33 @@ struct Entry {
 struct Feed {
     images: Vec<Entry>,
 }
+
+// Stream-filter large historical Bing archive arrays so non-matching dates are
+// dropped during JSON parsing instead of holding thousands of entries in RAM.
+fn read_archive_for_day(reader: impl Read, day: Date) -> Result<Vec<Entry>> {
+    struct DayVisitor(Date);
+    impl<'de> serde::de::Visitor<'de> for DayVisitor {
+        type Value = Vec<Entry>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON array of Bing archive entries")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut matched = Vec::new();
+            while let Some(entry) = seq.next_element::<Entry>()? {
+                if date(&entry) == Some(self.0) {
+                    matched.push(entry);
+                }
+            }
+            Ok(matched)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_reader(BufReader::new(reader));
+    serde::Deserializer::deserialize_seq(&mut de, DayVisitor(day)).map_err(Into::into)
+}
+
 fn asset(s: &str) -> Option<(String, String)> {
     let raw = s
         .split("id=")
@@ -203,14 +301,23 @@ fn convert(e: Entry, region: &str, include: bool) -> Option<Photo> {
     } else {
         &e.urlbase
     })?;
-    let mut credit = e.copyright.unwrap_or_default();
-    if e.caption.is_some() {
-        credit = format!("{} {credit}", e.title.as_deref().unwrap_or_default())
+    let mut credit = e.copyright.unwrap_or_default().trim().to_owned();
+    if let Some(cap) = e.caption.as_deref().filter(|s| !s.trim().is_empty()) {
+        let _ = cap;
+        let t = e.title.as_deref().unwrap_or_default().trim();
+        if !t.is_empty() {
+            credit = if credit.is_empty() {
+                t.to_owned()
+            } else {
+                format!("{t} {credit}")
+            };
+        }
     }
     let title = e
         .caption
-        .or(e.title)
         .filter(|v| !v.trim().is_empty() && v != "Info")
+        .or_else(|| e.title.filter(|v| !v.trim().is_empty() && v != "Info"))
+        .map(|s| s.trim().to_owned())
         .unwrap_or_else(|| id.clone());
     Some(Photo {
         provider: Provider::Bing,
@@ -234,11 +341,12 @@ fn market(
     let old = target.is_some_and(|d| d < today() - Duration::days(8));
     let mut entries = vec![];
     if !old {
-        let r = http
-            .get(&format!(
-                "https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt={m}&uhd=1"
-            ))
-            .call()?;
+        let r = get_retry(
+            http,
+            &format!("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt={m}&uhd=1"),
+            Timeout::from_secs(15),
+            &[],
+        )?;
         entries =
             serde_json::from_reader::<_, Feed>(BufReader::new(r.into_reader().take(1024 * 1024)))?
                 .images;
@@ -261,13 +369,16 @@ fn market(
             } else {
                 format!("{country}-{lang}")
             };
-            let r = http
-                .get(&format!("https://bing.npanuhin.me/{index}.json"))
-                .call()?;
-            entries =
-                serde_json::from_reader(BufReader::new(r.into_reader().take(40 * 1024 * 1024)))?;
+            let r = get_retry(
+                http,
+                &format!("https://bing.npanuhin.me/{index}.json"),
+                Timeout::from_secs(25),
+                &[],
+            )?;
+            entries = read_archive_for_day(r.into_reader().take(40 * 1024 * 1024), day)?;
+        } else {
+            entries.retain(|e| date(e) == Some(day));
         }
-        entries.retain(|e| date(e) == Some(day));
     } else {
         let mut latest = entries.iter().filter_map(date).collect::<Vec<_>>();
         latest.sort_unstable_by(|a, b| b.cmp(a));
@@ -280,6 +391,18 @@ fn market(
         .filter_map(|e| convert(e, m, include))
         .collect())
 }
+
+fn region_priority(region: &str) -> u8 {
+    match region {
+        "en-US" => 0,
+        "en-GB" => 1,
+        "en-CA" => 2,
+        "en-IN" => 3,
+        "en-AU" => 4,
+        _ => 10,
+    }
+}
+
 #[derive(Default)]
 pub struct Collection {
     pub photos: Vec<Photo>,
@@ -296,12 +419,33 @@ impl Collection {
             .iter_mut()
             .find(|q| q.day == p.day && q.id.eq_ignore_ascii_case(&p.id))
         {
-            if !prev.assets.contains(&p.assets[0]) {
-                prev.assets.extend(p.assets)
+            let best_prev = prev
+                .regions
+                .iter()
+                .map(|r| region_priority(r))
+                .min()
+                .unwrap_or(10);
+            let new_prio = p.regions.first().map_or(10, |r| region_priority(r));
+            // Prefer an English-locale title and credit when grouping multi-region Bing copies.
+            if (new_prio < best_prev && p.title != p.id)
+                || (prev.title == prev.id && p.title != p.id)
+            {
+                prev.title = p.title;
+                if !p.credit.is_empty() {
+                    prev.credit = p.credit;
+                }
             }
-            if !prev.regions.contains(&p.regions[0]) {
-                prev.regions.extend(p.regions)
+            for a in p.assets {
+                if !prev.assets.contains(&a) {
+                    prev.assets.push(a);
+                }
             }
+            for r in p.regions {
+                if !prev.regions.contains(&r) {
+                    prev.regions.push(r);
+                }
+            }
+            prev.regions.sort();
         } else {
             self.photos.push(p)
         }
@@ -332,7 +476,7 @@ pub fn catalog(
         count: markets.len(),
         ..Default::default()
     };
-    for batch in markets.chunks(if historical { 2 } else { 4 }) {
+    for batch in markets.chunks(if historical { 2 } else { 3 }) {
         std::thread::scope(|scope| {
             let handles = batch
                 .iter()
@@ -365,24 +509,25 @@ pub fn catalog(
     Ok(result)
 }
 fn image_header(r: impl Read) -> Option<(u32, u32)> {
-    image::ImageReader::new(std::io::Cursor::new({
-        let mut b = Vec::new();
-        r.take(65536).read_to_end(&mut b).ok()?;
-        b
-    }))
-    .with_guessed_format()
-    .ok()?
-    .into_dimensions()
-    .ok()
+    let mut b = Vec::with_capacity(8192);
+    r.take(65536).read_to_end(&mut b).ok()?;
+    image::ImageReader::new(std::io::Cursor::new(b))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 pub fn probe(http: &ureq::Agent, src: &str) -> Option<(u32, u32)> {
-    let response = http
-        .get(src)
-        .set("Accept", "image/jpeg,image/png")
-        .set("Range", "bytes=0-65535")
-        .timeout(Timeout::from_secs(8))
-        .call()
-        .ok()?;
+    let response = get_retry(
+        http,
+        src,
+        Timeout::from_secs(8),
+        &[
+            ("Accept", "image/jpeg,image/png"),
+            ("Range", "bytes=0-65535"),
+        ],
+    )
+    .ok()?;
     image_header(response.into_reader())
 }
 pub fn verified(path: &Path, q: &str) -> Option<(u32, u32)> {
@@ -417,84 +562,185 @@ fn verify_format(path: &Path, q: &str, png: bool) -> Option<(u32, u32)> {
     f.rewind().ok()?;
     image_header(f).filter(|&size| matches_size(q, size))
 }
-pub fn sizes(http: &ureq::Agent, photos: &[Photo]) -> Vec<String> {
-    let mut ret = vec!["highest".to_owned()];
+
+#[derive(Clone, Debug, Default)]
+pub struct SizeReport {
+    pub options: Vec<String>,
+    pub total: usize,
+    pub qualified_4k: usize,
+    pub excluded_4k: Vec<(String, String)>,
+}
+
+pub fn analyze_sizes(http: &ureq::Agent, photos: &[Photo]) -> SizeReport {
+    let mut report = SizeReport {
+        options: vec!["highest".to_owned()],
+        total: photos.len(),
+        ..Default::default()
+    };
+    if photos.is_empty() {
+        return report;
+    }
     if photos.iter().any(|p| p.provider != Provider::Bing) {
-        ret.push("original".into());
-        if photos.iter().all(|p| {
-            p.dimensions
-                .or_else(|| probe(http, &p.url("UHD")))
-                .is_some_and(|size| matches_size("4k", size))
-        }) {
-            ret.push("4k".into());
+        report.options.push("original".into());
+        for p in photos {
+            let dims = p.dimensions.or_else(|| probe(http, &p.url("UHD")));
+            match dims {
+                Some(size) if matches_size("4k", size) => report.qualified_4k += 1,
+                Some((w, h)) => report.excluded_4k.push((
+                    p.title.clone(),
+                    format!("{} ({w} × {h})", p.provider.label()),
+                )),
+                None => report.excluded_4k.push((
+                    p.title.clone(),
+                    format!("{} (dimensions unavailable)", p.provider.label()),
+                )),
+            }
         }
-        return ret;
+        if report.qualified_4k == report.total {
+            report.options.push("4k".into());
+        }
+        return report;
     }
     let choices = std::iter::once("UHD").chain(SIZES).collect::<Vec<_>>();
-    for batch in choices.chunks(5) {
+    for batch in choices.chunks(4) {
         std::thread::scope(|scope| {
             let jobs = batch
                 .iter()
                 .map(|&label| {
                     scope.spawn(move || {
                         let mut q = if label == "UHD" { "4k" } else { label };
+                        let mut ok_4k = 0usize;
+                        let mut miss_4k = Vec::new();
                         for p in photos {
-                            let r = http
-                                .get(&p.url(label))
-                                .timeout(Timeout::from_secs(9))
-                                .set("Range", "bytes=0-16383")
-                                .call()
-                                .ok()?;
-                            let size = image_header(r.into_reader())?;
-                            if q == "4k" && !matches_size(q, size) {
-                                q = "original";
+                            let r = get_retry(
+                                http,
+                                &p.url(label),
+                                Timeout::from_secs(9),
+                                &[("Range", "bytes=0-16383")],
+                            )
+                            .ok();
+                            let size = r.and_then(|resp| image_header(resp.into_reader()));
+                            let Some(size) = size else {
+                                if label == "UHD" {
+                                    miss_4k.push((
+                                        p.title.clone(),
+                                        "Bing (UHD unavailable)".to_owned(),
+                                    ));
+                                }
+                                return (None, ok_4k, miss_4k);
+                            };
+                            if label == "UHD" {
+                                if matches_size("4k", size) {
+                                    ok_4k += 1;
+                                } else {
+                                    q = "original";
+                                    miss_4k.push((
+                                        p.title.clone(),
+                                        format!("Bing ({} × {})", size.0, size.1),
+                                    ));
+                                }
                             }
                             if !matches_size(q, size) {
-                                return None;
+                                return (None, ok_4k, miss_4k);
                             }
                         }
-                        Some(q.to_string())
+                        (Some(q.to_string()), ok_4k, miss_4k)
                     })
                 })
                 .collect::<Vec<_>>();
-            for h in jobs {
-                if let Ok(Some(item)) = h.join() {
-                    ret.push(item)
+            for (idx, h) in jobs.into_iter().enumerate() {
+                if let Ok((item, ok_4k, miss_4k)) = h.join() {
+                    if batch[idx] == "UHD" {
+                        report.qualified_4k = ok_4k;
+                        report.excluded_4k = miss_4k;
+                    }
+                    if let Some(opt) = item {
+                        report.options.push(opt);
+                    }
                 }
             }
         });
     }
-    ret
+    report
 }
-pub fn preview(http: &ureq::Agent, p: &Photo) -> Result<image::RgbaImage> {
+
+#[allow(dead_code)]
+pub fn sizes(http: &ureq::Agent, photos: &[Photo]) -> Vec<String> {
+    analyze_sizes(http, photos).options
+}
+
+pub fn preview_bytes(http: &ureq::Agent, p: &Photo) -> Result<Vec<u8>> {
     let sources: Vec<_> = if p.provider == Provider::Bing {
-        p.assets
-            .iter()
-            .take(3)
-            .map(|a| url(a, "1366x768"))
-            .collect()
+        let mut s = Vec::with_capacity(4);
+        for a in p.assets.iter().take(2) {
+            s.push(url(a, "1280x720"));
+            s.push(url(a, "1366x768"));
+        }
+        s
     } else {
         p.assets.iter().skip(1).cloned().collect()
     };
     for src in sources {
-        if let Ok(response) = http.get(&src).set("Accept", "image/jpeg,image/png").call() {
+        if let Ok(response) = get_retry(
+            http,
+            &src,
+            Timeout::from_secs(15),
+            &[("Accept", "image/jpeg,image/png")],
+        ) {
+            if !response
+                .header("Content-Type")
+                .unwrap_or_default()
+                .starts_with("image/")
+            {
+                continue;
+            }
+            if response
+                .header("Content-Length")
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|len| len > MAX_PREVIEW_BYTES)
+            {
+                continue;
+            }
             let mut b = Vec::new();
             response
                 .into_reader()
-                .take(6 * 1024 * 1024)
+                .take(MAX_PREVIEW_BYTES + 1)
                 .read_to_end(&mut b)?;
+            if b.len() as u64 > MAX_PREVIEW_BYTES {
+                continue;
+            }
             if image::ImageReader::new(std::io::Cursor::new(&b))
-                .with_guessed_format()?
-                .into_dimensions()
-                .is_ok_and(|(w, h)| u64::from(w) * u64::from(h) <= 5_000_000)
-                && let Ok(img) = image::load_from_memory(&b)
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+                .is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= 5_000_000)
             {
-                return Ok(img.thumbnail(1000, 565).into_rgba8());
+                b.shrink_to_fit();
+                return Ok(b);
             }
         }
     }
     bail!("Preview unavailable")
 }
+
+pub fn decode_scaled(bytes: &[u8], max_w: u32, max_h: u32) -> Result<image::RgbaImage> {
+    let dims = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()?;
+    ensure!(
+        u64::from(dims.0) * u64::from(dims.1) <= 5_000_000,
+        "Preview image too large"
+    );
+    let img = image::load_from_memory(bytes)?;
+    Ok(img.thumbnail(max_w, max_h).into_rgba8())
+}
+
+#[allow(dead_code)]
+pub fn preview(http: &ureq::Agent, p: &Photo) -> Result<image::RgbaImage> {
+    let bytes = preview_bytes(http, p)?;
+    decode_scaled(&bytes, 960, 540)
+}
+
 pub struct Save<'a> {
     pub folder: &'a Path,
     pub quality: &'a str,
@@ -533,8 +779,8 @@ impl Save<'_> {
             p.id.clone()
         };
         let stem = format!("{}_{name}", p.day);
-        let variants = if direct {
-            vec!["Original"]
+        let variants: &[&str] = if direct {
+            &["Original"]
         } else {
             labels(self.quality)
         };
@@ -551,7 +797,7 @@ impl Save<'_> {
                 stems.push(format!("{}_{}_{}", p.day, m, t));
             }
             for n in stems {
-                for label in &variants {
+                for label in variants {
                     for suffix in ["", "_verified"] {
                         let path = self.folder.join(format!("{n}_{label}{suffix}.{ext}"));
                         if verified_media(&path, self.quality).is_some() {
@@ -561,7 +807,14 @@ impl Save<'_> {
                 }
             }
         }
-        for label in variants {
+        if let Some(avail) = crate::platform::free_space(self.folder) {
+            ensure!(
+                avail >= 16 * 1024 * 1024,
+                "Not enough free disk space in {}",
+                self.folder.display()
+            );
+        }
+        for &label in variants {
             let mut path = self.folder.join(format!("{stem}_{label}.{ext}"));
             if !self.overwrite && path.exists() {
                 path = self.folder.join(format!("{stem}_{label}_verified.{ext}"));
@@ -572,11 +825,12 @@ impl Save<'_> {
             for a in if direct { &p.assets[..1] } else { &p.assets } {
                 ensure!(active(), "Cancelled");
                 let source = if direct { a.clone() } else { url(a, label) };
-                let Ok(response) = http
-                    .get(&source)
-                    .set("Accept", if png { "image/png" } else { "image/jpeg" })
-                    .call()
-                else {
+                let Ok(response) = get_retry(
+                    http,
+                    &source,
+                    Timeout::from_secs(25),
+                    &[("Accept", if png { "image/png" } else { "image/jpeg" })],
+                ) else {
                     continue;
                 };
                 if !response
@@ -586,13 +840,38 @@ impl Save<'_> {
                 {
                     continue;
                 }
+                let expected_len = if response.header("Content-Encoding").is_none() {
+                    response
+                        .header("Content-Length")
+                        .and_then(|v| v.parse::<u64>().ok())
+                } else {
+                    None
+                };
+                if expected_len.is_some_and(|len| len > MAX_DOWNLOAD_BYTES) {
+                    continue;
+                }
+                if let (Some(need), Some(avail)) =
+                    (expected_len, crate::platform::free_space(self.folder))
+                {
+                    ensure!(
+                        avail >= need.saturating_add(4 * 1024 * 1024),
+                        "Not enough free disk space in {}",
+                        self.folder.display()
+                    );
+                }
+                if let (Some(need), Some(cap)) = (expected_len, self.remaining) {
+                    ensure!(need <= cap, "Daily folder storage limit reached");
+                }
                 let mut temp = tempfile::NamedTempFile::new_in(self.folder)?;
                 let Ok(bytes) = std::io::copy(
-                    &mut response.into_reader().take(64 * 1024 * 1024),
+                    &mut response.into_reader().take(MAX_DOWNLOAD_BYTES + 1),
                     &mut temp,
                 ) else {
                     continue;
                 };
+                if bytes > MAX_DOWNLOAD_BYTES || expected_len.is_some_and(|len| len != bytes) {
+                    continue;
+                }
                 temp.flush()?;
                 let Some((width, height)) = verify_format(temp.path(), self.quality, png) else {
                     continue;
@@ -610,7 +889,23 @@ impl Save<'_> {
                 if self.metadata {
                     let side = path.with_extension("json");
                     if self.overwrite || !side.exists() {
-                        let data = serde_json::json!({"DownloadedAtUtc":chrono::Utc::now(),"FileName":path.file_name().unwrap().to_string_lossy(),"Width":width,"Height":height,"Bytes":bytes,"QualityLabel":label,"Provider":p.provider.label(),"Category":p.provider.category(),"SourcePage":p.page,"SourceUri":source,"WallpaperDate":p.day,"Title":p.title,"Copyright":p.credit,"Markets":p.regions});
+                        let data = serde_json::json!({
+                            "DownloadedAtUtc": chrono::Utc::now(),
+                            "FileName": path.file_name().unwrap().to_string_lossy(),
+                            "Width": width,
+                            "Height": height,
+                            "Bytes": bytes,
+                            "QualityLabel": label,
+                            "Provider": p.provider.label(),
+                            "SelectionKind": p.provider.selection_kind(),
+                            "Category": p.provider.category(),
+                            "SourcePage": p.page,
+                            "SourceUri": source,
+                            "WallpaperDate": p.day,
+                            "Title": p.title,
+                            "Copyright": p.credit,
+                            "Markets": p.regions
+                        });
                         write(&side, &serde_json::to_vec_pretty(&data)?)?;
                     }
                 }
@@ -626,20 +921,22 @@ mod tests {
     #[test]
     fn group_regional_copies_only_within_a_day() {
         let mut c = Collection::default();
-        for (m, s) in [
-            ("en-US", "202601020800"),
-            ("zh-CN", "202601011600"),
-            ("en-US", "202601030800"),
+        for (m, s, title) in [
+            ("zh-CN", "202601011600", "中文标题"),
+            ("en-US", "202601020800", "English Title"),
+            ("en-US", "202601030800", "Next Day"),
         ] {
             let entry = Entry {
                 fullstartdate: s.into(),
                 urlbase: format!("/th?id=OHR.Test_{m}12345"),
+                title: Some(title.into()),
                 ..Default::default()
             };
             c.insert(convert(entry, m, false).unwrap());
         }
         assert_eq!(c.photos.len(), 2);
-        assert_eq!(c.photos[0].regions.len(), 2);
+        assert_eq!(c.photos[0].regions, vec!["en-US", "zh-CN"]);
+        assert_eq!(c.photos[0].title, "English Title");
         assert_eq!(c.photos[0].id, "Test");
         assert_eq!(c.photos[0].assets.len(), 2);
         assert!(asset("https://bing.com/th?id=OHR.../bad").is_none());
@@ -654,5 +951,17 @@ mod tests {
                 .id,
             "Snow"
         );
+    }
+    #[test]
+    fn stream_archive_filters_to_single_day() {
+        let raw = br#"[
+            {"date":"2026-02-03","bing_url":"https://www.bing.com/th?id=OHR.Old_ROW1_UHD.jpg"},
+            {"date":"2026-02-04","bing_url":"https://www.bing.com/th?id=OHR.Target_ROW2_UHD.jpg","title":"Target"},
+            {"date":"2026-02-05","bing_url":"https://www.bing.com/th?id=OHR.New_ROW3_UHD.jpg"}
+        ]"#;
+        let d = parse_date("2026-02-04").unwrap();
+        let matched = read_archive_for_day(&raw[..], d).unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].title.as_deref(), Some("Target"));
     }
 }

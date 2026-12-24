@@ -1,0 +1,937 @@
+mod browse;
+mod daily;
+mod library;
+mod system;
+mod widgets;
+
+use crate::{
+    bing::{self, Photo, REGIONS, SizeReport},
+    config::*,
+    platform,
+    providers::{self, Category},
+};
+use anyhow::{Result, ensure};
+use chrono::{Datelike, Duration, NaiveDate};
+use egui::*;
+use egui_software_backend::{SoftwareBackend, SoftwareBackendAppConfiguration};
+use library::LibrarySort;
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+use widgets::{Palette, apply_theme, note, palette, quality, texture};
+
+// Keep thumbnail textures small (160x104 = ~66 KiB each) and hold only ONE
+// focused hero preview texture (960x540) at a time. Compressed JPEG bytes are
+// bounded to 4 MiB so switching photos stays instant while slashing peak RAM.
+const THUMB_MAX_W: u32 = 160;
+const THUMB_MAX_H: u32 = 104;
+const HERO_MAX_W: u32 = 960;
+const HERO_MAX_H: u32 = 540;
+const PREVIEW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+fn icon() -> image::RgbaImage {
+    image::load_from_memory(include_bytes!("../../assets/App.png"))
+        .expect("Bundled PNG icon is valid")
+        .into_rgba8()
+}
+pub fn open() -> Result<()> {
+    let img = icon();
+    let settings = SoftwareBackendAppConfiguration::new()
+        .inner_size(Some(vec2(1060., 760.)))
+        .min_inner_size(Some(vec2(850., 620.)))
+        .app_id(Some("io.github.arjsr33.Wallpapers".into()))
+        .icon(Some(Arc::new(IconData {
+            width: img.width(),
+            height: img.height(),
+            rgba: img.into_raw(),
+        })))
+        .title(Some("Wallpapers".into()));
+    egui_software_backend::run_app_with_software_backend(settings, App::new)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+#[derive(Default)]
+struct PreviewCache {
+    entries: VecDeque<(usize, Vec<u8>)>,
+    bytes: usize,
+}
+impl PreviewCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+    fn get(&self, index: usize) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|(_, b)| b.as_slice())
+    }
+    fn insert(&mut self, index: usize, data: Vec<u8>) {
+        if data.len() > PREVIEW_CACHE_MAX_BYTES / 2 {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(i, _)| *i == index)
+            && let Some((_, old)) = self.entries.remove(pos)
+        {
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        while self.bytes + data.len() > PREVIEW_CACHE_MAX_BYTES {
+            let Some((_, old)) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.len());
+        }
+        self.bytes += data.len();
+        self.entries.push_back((index, data));
+    }
+}
+
+pub(super) enum Event {
+    Catalog(u64, bing::Collection),
+    Preview(
+        Arc<AtomicBool>,
+        usize,
+        Result<(image::RgbaImage, Option<image::RgbaImage>, Vec<u8>)>,
+    ),
+    Hero(u64, usize, Result<image::RgbaImage>),
+    Sizes(SizeReport),
+    Folder(bool, Option<PathBuf>),
+    Files(Vec<crate::library::Item>),
+    LocalPreview(u64, PathBuf, Result<(image::RgbaImage, (u32, u32))>),
+    Progress(String),
+    Message(String),
+}
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Page {
+    Browse,
+    Library,
+    Daily,
+    System,
+}
+struct App {
+    pub(super) ctx: Context,
+    pub(super) http: ureq::Agent,
+    logo: TextureHandle,
+    tab: Page,
+    rx: mpsc::Receiver<Result<Event>>,
+    tx: mpsc::Sender<Result<Event>>,
+    pub(super) busy: Option<String>,
+    pub(super) downloading: bool,
+    pub(super) message: String,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) prefs: Preferences,
+    pub(super) plan: Plan,
+    pub(super) picks: Picks,
+    pub(super) day: NaiveDate,
+    pub(super) month: Option<NaiveDate>,
+    pub(super) region: usize,
+    pub(super) photos: Vec<Photo>,
+    pub(super) thumbs: Vec<Option<TextureHandle>>,
+    pub(super) hero: Option<(usize, TextureHandle)>,
+    preview_cache: PreviewCache,
+    pub(super) selected: Vec<bool>,
+    catalog_gen: u64,
+    hero_gen: u64,
+    preview_cancel: Arc<AtomicBool>,
+    pub(super) preview_pending: usize,
+    pub(super) focus: usize,
+    pub(super) coverage: String,
+    pub(super) errors: String,
+    sizes: Option<SizeReport>,
+    pub(super) files: Vec<crate::library::Item>,
+    pub(super) daily_folder: bool,
+    pending_scan: bool,
+    pub(super) filter: usize,
+    pub(super) library_search: String,
+    library_sort: LibrarySort,
+    pub(super) local: Option<PathBuf>,
+    pub(super) local_image: Option<TextureHandle>,
+    pub(super) local_dims: Option<(u32, u32)>,
+    pub(super) local_loading: bool,
+    local_gen: u64,
+    pub(super) cleanup_preview: Option<String>,
+    pub(super) launcher_warning: Option<String>,
+}
+
+impl App {
+    fn new(ctx: Context) -> Self {
+        let prefs = Preferences::load();
+        apply_theme(&ctx, prefs.theme);
+        let (tx, rx) = mpsc::channel();
+        let plan = Plan::load().unwrap_or_else(|| Plan::for_prefs(&prefs));
+        let logo_img = image::DynamicImage::ImageRgba8(icon())
+            .thumbnail(80, 80)
+            .into_rgba8();
+        let mut app = Self {
+            logo: texture(&ctx, "logo", logo_img),
+            http: bing::client(),
+            ctx,
+            tab: Page::Browse,
+            rx,
+            tx,
+            busy: None,
+            downloading: false,
+            message: String::new(),
+            stop: Default::default(),
+            prefs,
+            plan,
+            picks: Picks::load(),
+            day: today(),
+            month: None,
+            region: 0,
+            photos: vec![],
+            thumbs: vec![],
+            hero: None,
+            preview_cache: PreviewCache::default(),
+            selected: vec![],
+            catalog_gen: 0,
+            hero_gen: 0,
+            preview_cancel: Default::default(),
+            preview_pending: 0,
+            focus: 0,
+            coverage: String::new(),
+            errors: String::new(),
+            sizes: None,
+            files: vec![],
+            daily_folder: false,
+            pending_scan: false,
+            filter: 0,
+            library_search: String::new(),
+            library_sort: LibrarySort::Newest,
+            local: None,
+            local_image: None,
+            local_dims: None,
+            local_loading: false,
+            local_gen: 0,
+            cleanup_preview: None,
+            launcher_warning: platform::launcher_conflict(),
+        };
+        app.refresh();
+        app
+    }
+    fn pal(&self) -> Palette {
+        palette(self.prefs.theme)
+    }
+    fn trim_memory() {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+    pub(super) fn task(&mut self, label: &str, f: impl FnOnce() -> Result<Event> + Send + 'static) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(label.into());
+        self.message.clear();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn refresh(&mut self) {
+        self.catalog_gen = self.catalog_gen.wrapping_add(1);
+        let rev = self.catalog_gen;
+        self.preview_cancel.store(true, Ordering::Relaxed);
+        self.preview_cancel = Default::default();
+        self.preview_pending = 0;
+        self.thumbs.clear();
+        self.hero = None;
+        self.preview_cache.clear();
+        self.selected.clear();
+        self.photos.clear();
+        self.focus = 0;
+        self.coverage.clear();
+        self.errors.clear();
+        self.busy = Some("Checking photo sources…".into());
+        self.message.clear();
+        let day = self.day;
+        let market = REGIONS[self.region].0;
+        let feeds = self.prefs.feeds;
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = providers::catalog(&http, Some(day), 1, market, false, feeds)
+                .map(|c| Event::Catalog(rev, c));
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn set_focus(&mut self, index: usize) {
+        if index >= self.photos.len() || index == self.focus {
+            return;
+        }
+        self.focus = index;
+        self.request_hero(index);
+    }
+    fn request_hero(&mut self, index: usize) {
+        if self.hero.as_ref().is_some_and(|(i, _)| *i == index) {
+            return;
+        }
+        let Some(photo) = self.photos.get(index).cloned() else {
+            return;
+        };
+        self.hero_gen = self.hero_gen.wrapping_add(1);
+        let rev = self.hero_gen;
+        let cached = self.preview_cache.get(index).map(|b| b.to_vec());
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let img = match cached {
+                Some(bytes) => bing::decode_scaled(&bytes, HERO_MAX_W, HERO_MAX_H),
+                None => bing::preview_bytes(&http, &photo)
+                    .and_then(|bytes| bing::decode_scaled(&bytes, HERO_MAX_W, HERO_MAX_H)),
+            };
+            let _ = tx.send(Ok(Event::Hero(rev, index, img)));
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn select_local(&mut self, path: PathBuf) {
+        self.local = Some(path.clone());
+        self.local_image = None;
+        self.local_dims = None;
+        self.local_loading = true;
+        self.local_gen = self.local_gen.wrapping_add(1);
+        let rev = self.local_gen;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let res = platform::decode(&path).map(|img| {
+                let dims = (img.width(), img.height());
+                let scaled = img.thumbnail(800, 520).into_rgba8();
+                (scaled, dims)
+            });
+            let _ = tx.send(Ok(Event::LocalPreview(rev, path, res)));
+            ctx.request_repaint();
+        });
+    }
+    fn receive(&mut self) {
+        let mut received = false;
+        while let Ok(result) = self.rx.try_recv() {
+            received = true;
+            let clear_busy = !matches!(
+                &result,
+                Ok(Event::Preview(..)
+                    | Event::Hero(..)
+                    | Event::LocalPreview(..)
+                    | Event::Progress(..))
+            );
+            if clear_busy {
+                if let Ok(Event::Catalog(rev, _)) = &result {
+                    if *rev == self.catalog_gen {
+                        self.busy = None;
+                    }
+                } else {
+                    self.busy = None;
+                    self.downloading = false;
+                }
+            }
+            match result {
+                Err(e) => {
+                    self.downloading = false;
+                    self.message = format!("{e:#}");
+                }
+                Ok(Event::Progress(s)) => self.busy = Some(s),
+                Ok(Event::Message(s)) => {
+                    self.downloading = false;
+                    self.message = s;
+                }
+                Ok(Event::Catalog(rev, c)) => {
+                    if rev != self.catalog_gen {
+                        continue;
+                    }
+                    self.coverage = format!("{} / {} feeds", c.available, c.count);
+                    self.errors = c
+                        .errors
+                        .into_iter()
+                        .chain(c.notes)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.photos = c.photos;
+                    // Keep the first daily feed at the top and show one entry per
+                    // category before the remaining photos in their original order.
+                    for (offset, category) in Category::ALL.into_iter().enumerate() {
+                        let start = offset + 1;
+                        if self
+                            .photos
+                            .first()
+                            .is_some_and(|p| p.provider.category().is_none())
+                            && let Some(index) = self
+                                .photos
+                                .iter()
+                                .position(|p| p.provider.category() == Some(category))
+                            && index > start
+                        {
+                            self.photos[start..=index].rotate_right(1);
+                        }
+                    }
+                    self.thumbs = vec![None; self.photos.len()];
+                    self.hero = None;
+                    self.preview_cache.clear();
+                    self.selected = self
+                        .photos
+                        .iter()
+                        .map(|p| !self.picks.hidden.contains(&p.key()))
+                        .collect();
+                    if self.photos.is_empty() {
+                        self.message = if self.errors.is_empty() {
+                            "No photos found. Try another date or source.".into()
+                        } else {
+                            self.errors.clone()
+                        };
+                    } else {
+                        self.previews();
+                    }
+                }
+                Ok(Event::Preview(cancel, i, result)) => {
+                    if !cancel.load(Ordering::Relaxed) && i < self.thumbs.len() {
+                        self.preview_pending = self.preview_pending.saturating_sub(1);
+                        if let Ok((thumb, maybe_hero, bytes)) = result {
+                            self.thumbs[i] = Some(texture(&self.ctx, &format!("thumb-{i}"), thumb));
+                            self.preview_cache.insert(i, bytes);
+                            if i == self.focus {
+                                if let Some(hero_img) = maybe_hero {
+                                    self.hero = Some((i, texture(&self.ctx, "hero", hero_img)));
+                                } else {
+                                    self.request_hero(i);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Event::Hero(rev, idx, result)) => {
+                    if rev == self.hero_gen
+                        && idx == self.focus
+                        && let Ok(img) = result
+                    {
+                        self.hero = Some((idx, texture(&self.ctx, "hero", img)));
+                    }
+                }
+                Ok(Event::Sizes(report)) => self.sizes = Some(report),
+                Ok(Event::Folder(daily, Some(path))) => {
+                    if daily {
+                        self.plan.folder = path;
+                    } else {
+                        self.prefs.folder = path;
+                        self.remember();
+                    }
+                }
+                Ok(Event::Folder(_, None)) => {}
+                Ok(Event::Files(files)) => {
+                    self.files = files;
+                    self.local = None;
+                    self.local_image = None;
+                    self.local_dims = None;
+                    self.local_loading = false;
+                }
+                Ok(Event::LocalPreview(rev, path, res)) => {
+                    if rev == self.local_gen && self.local.as_ref() == Some(&path) {
+                        self.local_loading = false;
+                        match res {
+                            Ok((img, dims)) => {
+                                self.local_image = Some(texture(&self.ctx, "local-preview", img));
+                                self.local_dims = Some(dims);
+                            }
+                            Err(e) => {
+                                self.local_image = None;
+                                self.message = e.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if received && self.busy.is_none() {
+            Self::trim_memory();
+            if self.tab == Page::Library && self.pending_scan {
+                self.rescan();
+            }
+        }
+    }
+    fn previews(&mut self) {
+        self.preview_pending = self.photos.len();
+        let photos = Arc::new(self.photos.clone());
+        let focus = self.focus;
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let cancel = self.preview_cancel.clone();
+        // Single sequential worker prioritizes the focused photo first and caps
+        // peak decoder memory by decoding only one image at a time.
+        std::thread::spawn(move || {
+            let mut order: Vec<usize> = Vec::with_capacity(photos.len());
+            if focus < photos.len() {
+                order.push(focus);
+            }
+            for i in 0..photos.len() {
+                if i != focus {
+                    order.push(i);
+                }
+            }
+            for i in order {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let result = bing::preview_bytes(&http, &photos[i]).and_then(|bytes| {
+                    let img = image::load_from_memory(&bytes)?;
+                    let thumb = img.thumbnail(THUMB_MAX_W, THUMB_MAX_H).into_rgba8();
+                    let hero = if i == focus {
+                        Some(img.thumbnail(HERO_MAX_W, HERO_MAX_H).into_rgba8())
+                    } else {
+                        None
+                    };
+                    Ok((thumb, hero, bytes))
+                });
+                if tx
+                    .send(Ok(Event::Preview(cancel.clone(), i, result)))
+                    .is_err()
+                {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+    pub(super) fn remember(&mut self) {
+        if self.prefs.folder.is_absolute()
+            && let Err(e) = put("preferences.json", &self.prefs)
+        {
+            self.message = e.to_string();
+        }
+    }
+    pub(super) fn pick(&mut self, daily: bool) {
+        let path = if daily {
+            self.plan.folder.clone()
+        } else {
+            self.prefs.folder.clone()
+        };
+        self.task("Choosing folder…", move || {
+            Ok(Event::Folder(daily, platform::pick(&path)?))
+        });
+    }
+    pub(super) fn chosen(&self) -> Vec<Photo> {
+        self.photos
+            .iter()
+            .zip(&self.selected)
+            .filter(|(_, v)| **v)
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+    pub(super) fn download(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        let photos = self.chosen();
+        let total = photos.len();
+        let p = self.prefs.clone();
+        let regional = self.region != 0;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop = stop.clone();
+        self.downloading = true;
+        self.remember();
+        self.busy = Some(format!("Downloading 0 / {total}…"));
+        self.message.clear();
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let work = || -> Result<Event> {
+                ensure!(p.folder.is_absolute(), "Choose an absolute folder");
+                let save = bing::Save {
+                    folder: &p.folder,
+                    quality: &p.resolution,
+                    metadata: p.save_metadata,
+                    overwrite: false,
+                    remaining: None,
+                    regional,
+                };
+                let mut count = 0;
+                let mut skipped = 0;
+                let mut errors = vec![];
+                let active = || !stop.load(Ordering::Relaxed);
+                for (idx, photo) in photos.into_iter().enumerate() {
+                    if !active() {
+                        break;
+                    }
+                    let _ = tx.send(Ok(Event::Progress(format!(
+                        "Downloading {} / {total} · {}…",
+                        idx + 1,
+                        photo.title
+                    ))));
+                    ctx.request_repaint();
+                    match save.run(&http, &photo, &active) {
+                        Ok(f) => {
+                            if f.new {
+                                count += 1
+                            } else {
+                                skipped += 1
+                            }
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                }
+                let state = if active() {
+                    "Saved"
+                } else {
+                    "Cancelled · saved"
+                };
+                Ok(Event::Message(format!(
+                    "{state} {count} · {skipped} already saved   {}",
+                    errors.join(" · ")
+                )))
+            };
+            let _ = tx.send(work());
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn flags(&mut self, ui: &mut Ui, key: &str) {
+        for favorite in [true, false] {
+            let on = if favorite {
+                self.picks.favorites.contains(key)
+            } else {
+                self.picks.hidden.contains(key)
+            };
+            let label = match (favorite, on) {
+                (true, true) => "★ Favorite",
+                (true, false) => "☆ Favorite",
+                (false, true) => "Excluded",
+                (false, false) => "Exclude",
+            };
+            if ui
+                .selectable_label(on, label)
+                .on_hover_text(if favorite {
+                    "Keep in favorites and protect from automatic deletion (F)"
+                } else {
+                    "Skip in daily downloads and rotation"
+                })
+                .clicked()
+            {
+                if let Err(e) = self.picks.toggle(key, favorite) {
+                    self.message = e.to_string();
+                }
+                if !favorite && self.tab == Page::Browse && self.focus < self.selected.len() {
+                    self.selected[self.focus] = on;
+                }
+            }
+        }
+    }
+    pub(super) fn show(&mut self, r: Result<()>, success: &str) {
+        self.message = r
+            .map(|_| success.to_string())
+            .unwrap_or_else(|e| format!("{e:#}"));
+    }
+    pub(super) fn folder(&self) -> PathBuf {
+        if self.daily_folder {
+            self.plan.folder.clone()
+        } else {
+            self.prefs.folder.clone()
+        }
+    }
+    pub(super) fn rescan(&mut self) {
+        self.pending_scan = self.busy.is_some();
+        let dir = self.folder();
+        let subfolders = self.prefs.include_subfolders;
+        self.task("Reading folder…", move || {
+            Ok(Event::Files(crate::library::scan_opts(&dir, subfolders)?))
+        });
+    }
+    fn handle_shortcuts(&mut self) {
+        if self.ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let mut next_focus = None;
+        let mut toggle_sel = false;
+        let mut toggle_fav = false;
+        let mut do_refresh = false;
+        let mut day_delta = 0i64;
+        let mut close_popups = false;
+        self.ctx.input(|i| {
+            if i.key_pressed(Key::Escape) {
+                close_popups = true;
+            }
+            if self.tab == Page::Browse {
+                if i.modifiers.alt && i.key_pressed(Key::ArrowLeft) {
+                    day_delta = -1;
+                } else if i.modifiers.alt && i.key_pressed(Key::ArrowRight) {
+                    day_delta = 1;
+                } else if !self.photos.is_empty() {
+                    if i.key_pressed(Key::ArrowDown)
+                        || (self.prefs.grid_view && i.key_pressed(Key::ArrowRight))
+                    {
+                        next_focus = Some((self.focus + 1).min(self.photos.len() - 1));
+                    } else if i.key_pressed(Key::ArrowUp)
+                        || (self.prefs.grid_view && i.key_pressed(Key::ArrowLeft))
+                    {
+                        next_focus = Some(self.focus.saturating_sub(1));
+                    } else if i.key_pressed(Key::Space) {
+                        toggle_sel = true;
+                    } else if i.key_pressed(Key::F) {
+                        toggle_fav = true;
+                    }
+                }
+                if i.key_pressed(Key::R) && !self.downloading {
+                    do_refresh = true;
+                }
+            }
+        });
+        if close_popups {
+            self.month = None;
+            self.sizes = None;
+        }
+        if let Some(idx) = next_focus {
+            self.set_focus(idx);
+        }
+        if toggle_sel && self.focus < self.selected.len() {
+            self.selected[self.focus] = !self.selected[self.focus];
+        }
+        if toggle_fav && let Some(p) = self.photos.get(self.focus) {
+            let key = p.key();
+            if let Err(e) = self.picks.toggle(&key, true) {
+                self.message = e.to_string();
+            }
+        }
+        if day_delta < 0 && !self.downloading {
+            self.day = self.day.pred_opt().unwrap_or(self.day);
+            self.refresh();
+        } else if day_delta > 0 && self.day < today() && !self.downloading {
+            self.day += Duration::days(1);
+            self.refresh();
+        } else if do_refresh {
+            self.refresh();
+        }
+    }
+    fn popups(&mut self) {
+        let pal = self.pal();
+        let ctx = self.ctx.clone();
+        if let Some(month) = self.month {
+            let mut open = true;
+            Window::new("Choose date")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("‹").clicked() {
+                            self.month = month.checked_sub_months(chrono::Months::new(1));
+                        }
+                        let mut year = month.year();
+                        ui.label(month.format("%B").to_string());
+                        if ui
+                            .add(DragValue::new(&mut year).range(2009..=today().year()))
+                            .changed()
+                        {
+                            self.month = month.with_year(year);
+                        }
+                        if ui
+                            .add_enabled(month < today().with_day(1).unwrap(), Button::new("›"))
+                            .clicked()
+                        {
+                            self.month = month.checked_add_months(chrono::Months::new(1));
+                        }
+                    });
+                    Grid::new("calendar").spacing(vec2(4., 4.)).show(ui, |ui| {
+                        for s in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+                            ui.label(s);
+                        }
+                        ui.end_row();
+                        let start = month.weekday().num_days_from_monday() as i64;
+                        for i in 0..42 {
+                            let d = month + Duration::days(i - start);
+                            if month.month() != d.month() {
+                                ui.label(" ");
+                            } else if ui
+                                .add_enabled(
+                                    d <= today() && !self.downloading,
+                                    Button::selectable(self.day == d, d.day().to_string())
+                                        .min_size(vec2(41., 31.)),
+                                )
+                                .clicked()
+                            {
+                                self.day = d;
+                                self.month = None;
+                                self.refresh();
+                            }
+                            if i % 7 == 6 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                });
+            if !open {
+                self.month = None;
+            }
+        }
+        if let Some(report) = self.sizes.clone() {
+            let mut open = true;
+            Window::new("Available sizes")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.set_max_width(420.);
+                    if report.options.is_empty() {
+                        note(
+                            ui,
+                            pal,
+                            "No common size could be verified. Try again or select fewer photos.",
+                        );
+                    } else {
+                        note(ui, pal, "Best available keeps each source’s native resolution without upscaling.");
+                        Grid::new("sizes").show(ui, |ui| {
+                            for (i, q) in report.options.iter().enumerate() {
+                                if ui
+                                    .selectable_label(*q == self.prefs.resolution, quality(q))
+                                    .clicked()
+                                {
+                                    self.prefs.resolution = q.clone();
+                                    self.remember();
+                                    self.sizes = None;
+                                }
+                                if i % 3 == 2 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                        if !report.excluded_4k.is_empty() {
+                            ui.separator();
+                            ui.colored_label(
+                                pal.accent,
+                                format!(
+                                    "4K UHD: {} of {} selected photo(s) meet 3840 × 2160.",
+                                    report.qualified_4k, report.total
+                                ),
+                            );
+                            note(ui, pal, "Unavailable in strict 4K:");
+                            ScrollArea::vertical()
+                                .id_salt("excluded-4k")
+                                .max_height(110.)
+                                .show(ui, |ui| {
+                                    for (name, reason) in &report.excluded_4k {
+                                        note(ui, pal, format!("• {name} — {reason}"));
+                                    }
+                                });
+                            if self.prefs.resolution != "highest"
+                                && ui.button("Switch to Best available").clicked()
+                            {
+                                self.prefs.resolution = "highest".into();
+                                self.remember();
+                                self.sizes = None;
+                            }
+                        }
+                    }
+                });
+            if !open {
+                self.sizes = None;
+            }
+        }
+    }
+}
+impl egui_software_backend::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut SoftwareBackend) {
+        self.receive();
+        self.handle_shortcuts();
+        let pal = self.pal();
+        CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(pal.bg)
+                    .inner_margin(Margin::symmetric(24, 17)),
+            )
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(Image::new(&self.logo).fit_to_exact_size(vec2(39., 39.)));
+                    ui.label(RichText::new("Wallpapers").strong().size(24.));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        for (page, label) in [
+                            (Page::System, "System"),
+                            (Page::Daily, "Daily"),
+                            (Page::Library, "Library"),
+                            (Page::Browse, "Browse"),
+                        ] {
+                            let current = self.tab == page;
+                            if ui
+                                .add(
+                                    Button::new(RichText::new(label).size(16.).color(if current {
+                                        pal.bg
+                                    } else {
+                                        pal.muted
+                                    }))
+                                    .fill(if current { pal.accent } else { pal.bg })
+                                    .corner_radius(9),
+                                )
+                                .clicked()
+                                && !current
+                            {
+                                // Release local preview texture when leaving Library to keep idle RSS minimal.
+                                if self.tab == Page::Library && page != Page::Library {
+                                    self.local_image = None;
+                                    self.local_dims = None;
+                                    Self::trim_memory();
+                                }
+                                self.tab = page;
+                                self.message.clear();
+                                if page == Page::Library {
+                                    self.rescan();
+                                }
+                                if page == Page::Daily
+                                    && !self.plan.enabled
+                                    && Plan::load().is_none()
+                                {
+                                    self.plan = Plan::for_prefs(&self.prefs);
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                let content = vec2(ui.available_width(), ui.available_height() - 30.);
+                ui.allocate_ui(content, |ui| match self.tab {
+                    Page::Browse => self.browse(ui),
+                    Page::Library => self.library(ui),
+                    Page::Daily => self.daily(ui),
+                    Page::System => self.system(ui),
+                });
+                let status = self.busy.as_deref().unwrap_or(if self.message.is_empty() {
+                    match self.tab {
+                        Page::Daily => "Changes take effect when you save.",
+                        Page::Browse => {
+                            if self.prefs.feeds.has_openverse() {
+                                providers::OPENVERSE_NOTICE
+                            } else {
+                                "Select photos with checkboxes. Use arrows to browse, Space to toggle, F to favorite."
+                            }
+                        }
+                        _ => "",
+                    }
+                } else {
+                    &self.message
+                });
+                ui.add(
+                    Label::new(
+                        RichText::new(status)
+                            .color(if self.message.is_empty() {
+                                pal.muted
+                            } else {
+                                pal.accent
+                            })
+                            .size(14.),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(status);
+            });
+        self.popups();
+    }
+}

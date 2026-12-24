@@ -10,6 +10,8 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
 pub fn today() -> NaiveDate {
     Local::now().date_naive()
 }
@@ -52,7 +54,7 @@ pub fn write(path: &Path, data: &[u8]) -> Result<()> {
 pub fn put(name: &str, data: &impl Serialize) -> Result<()> {
     write(&root().join(name), &serde_json::to_vec_pretty(data)?)
 }
-pub fn lock(name: &str) -> Result<fs::File> {
+pub fn try_lock(name: &str) -> Result<Option<fs::File>> {
     fs::create_dir_all(root())?;
     let f = fs::OpenOptions::new()
         .read(true)
@@ -60,9 +62,14 @@ pub fn lock(name: &str) -> Result<fs::File> {
         .create(true)
         .truncate(false)
         .open(root().join(name))?;
-    f.try_lock()
-        .context("Another wallpaper operation is already running")?;
-    Ok(f)
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+pub fn lock(name: &str) -> Result<fs::File> {
+    try_lock(name)?.context("Another wallpaper operation is already running")
 }
 pub fn stamp(path: &Path) -> u128 {
     fs::metadata(path)
@@ -71,35 +78,53 @@ pub fn stamp(path: &Path) -> u128 {
         .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |v| v.as_nanos())
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
+    pub schema_version: u32,
     pub feeds: crate::providers::Feeds,
     pub folder: PathBuf,
     pub resolution: String,
     pub save_metadata: bool,
+    pub theme: Theme,
+    pub grid_view: bool,
+    pub include_subfolders: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
             feeds: Default::default(),
             folder: home().join("Pictures/Wallpapers"),
             resolution: "highest".into(),
             save_metadata: false,
+            theme: Theme::Dark,
+            grid_view: false,
+            include_subfolders: false,
         }
     }
 }
 impl Preferences {
     pub fn load() -> Self {
         let mut p: Self = get("preferences.json");
+        p.schema_version = CONFIG_SCHEMA_VERSION;
         if !p.feeds.any() {
             p.feeds = Default::default();
         }
         if !p.folder.is_absolute() {
             p.folder = Self::default().folder;
         }
-        if !crate::bing::quality_ok(&p.resolution) {
-            p.resolution = "4k".into();
+        let normalized = crate::bing::normalize(&p.resolution.to_lowercase()).to_owned();
+        if crate::bing::quality_ok(&normalized) {
+            p.resolution = normalized;
+        } else {
+            p.resolution = "highest".into();
         }
         p
     }
@@ -144,6 +169,7 @@ pub enum Order {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Plan {
+    pub schema_version: u32,
     // Preserve existing consent when loading a Bing-only schedule from 2.0.
     #[serde(default = "crate::providers::Feeds::bing_only")]
     pub feeds: crate::providers::Feeds,
@@ -166,6 +192,7 @@ pub struct Plan {
     pub evening_source: Source,
     pub cap_mib: Option<u64>,
     pub auto_update: bool,
+    pub include_subfolders: bool,
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -175,6 +202,7 @@ impl Default for Plan {
 impl Plan {
     pub fn for_prefs(p: &Preferences) -> Self {
         Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
             feeds: p.feeds,
             enabled: false,
             folder: p.folder.clone(),
@@ -195,6 +223,7 @@ impl Plan {
             evening_source: Source::Favorites,
             cap_mib: None,
             auto_update: false,
+            include_subfolders: p.include_subfolders,
         }
     }
     pub fn valid(&self) -> bool {
@@ -228,21 +257,29 @@ impl Plan {
     }
     pub fn save(&mut self) -> Result<()> {
         let path = root().join("daily.json");
-        if !self.enabled && !path.exists() && schedule::pending().is_none() {
-            return Ok(());
-        }
-        let _guard = schedule::guard()?;
+        let paused_path = root().join("paused");
         if !self.enabled {
+            let needs_cleanup = path.exists()
+                || paused_path.exists()
+                || schedule::pending().is_some()
+                || platform::autostart_exists();
+            if !needs_cleanup {
+                return Ok(());
+            }
+            let _guard = schedule::guard()?;
             if path.exists() {
                 fs::remove_file(&path)?;
             }
-            let _ = fs::remove_file(root().join("paused"));
+            let _ = fs::remove_file(&paused_path);
             let startup = platform::autostart(false);
-            schedule::clear()?;
+            let cleared = schedule::clear();
+            cleared?;
             return startup;
         }
 
+        self.schema_version = CONFIG_SCHEMA_VERSION;
         ensure!(self.valid(), "Check the folder, hours, size and intervals.");
+        let _guard = schedule::guard()?;
         fs::create_dir_all(&self.folder)?;
         let old = Self::load();
         if old.is_none() {

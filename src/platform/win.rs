@@ -16,6 +16,7 @@ use windows::{
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Storage::FileSystem::GetDiskFreeSpaceExW,
     System::{LibraryLoader::GetModuleHandleW, Power::*, ProcessStatus::*, Threading::*},
     UI::{Shell::*, WindowsAndMessaging::*},
 };
@@ -23,24 +24,33 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
+pub fn autostart_exists() -> bool {
+    command("reg.exe")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "BingWallpapersDaily",
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 pub fn autostart(on: bool) -> Result<()> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let value = "BingWallpapersDaily";
     let mut reg = command("reg.exe");
     if on {
-        let entry = format!("\"{}\" --background", env::current_exe()?.display());
+        let exe = env::current_exe()?.display().to_string();
+        ensure!(!exe.contains(['\n', '\r', '\0']), "Invalid executable path");
+        let entry = format!("\"{exe}\" --background");
         ensure!(
-            entry.encode_utf16().count() <= 260,
+            entry.encode_utf16().count() <= 1024,
             "Move the EXE to a shorter path."
         );
         reg.args(["add", key, "/v", value, "/t", "REG_SZ", "/d", &entry, "/f"]);
     } else {
-        if !command("reg.exe")
-            .args(["query", key, "/v", value])
-            .output()?
-            .status
-            .success()
-        {
+        if !autostart_exists() {
             return Ok(());
         }
         reg.args(["delete", key, "/v", value, "/f"]);
@@ -51,6 +61,19 @@ pub fn autostart(on: bool) -> Result<()> {
     );
     Ok(())
 }
+
+pub fn free_space(path: &Path) -> Option<u64> {
+    let target = wide(path);
+    let mut avail: u64 = 0;
+    // SAFETY: target is NUL-terminated UTF-16 and avail points to valid writable storage.
+    let ok = unsafe { GetDiskFreeSpaceExW(target.as_ptr(), &mut avail, null_mut(), null_mut()) };
+    (ok != 0).then_some(avail)
+}
+
+pub fn launcher_conflict() -> Option<String> {
+    None
+}
+
 struct Apartment;
 impl Apartment {
     fn new() -> Result<Self> {
@@ -135,7 +158,7 @@ pub fn screens() -> Result<Vec<Screen>> {
             x: 0,
             y: 0,
             width: 0,
-            height: 0
+            height: 0,
         };
         count as usize
     ])
@@ -194,6 +217,7 @@ unsafe extern "system" fn event(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
                         hwnd,
                         null(),
                     );
+                    PostMessageW(hwnd, WM_NULL, 0, 0);
                     DestroyMenu(menu);
                     if choice > 0 && choice as usize <= TRAY_MENU.len() {
                         let _ = launch(TRAY_MENU[choice as usize - 1].1);
@@ -206,6 +230,32 @@ unsafe extern "system" fn event(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
         DefWindowProcW(hwnd, msg, w, l)
     }
 }
+
+struct TrayGuard {
+    hwnd: HWND,
+    instance: windows_sys::Win32::Foundation::HINSTANCE,
+    class: Vec<u16>,
+    icon_added: bool,
+    timer: usize,
+    data: NOTIFYICONDATAW,
+}
+impl Drop for TrayGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if self.timer != 0 {
+                KillTimer(self.hwnd, self.timer);
+            }
+            if self.icon_added {
+                Shell_NotifyIconW(NIM_DELETE, &self.data);
+            }
+            if !self.hwnd.is_null() {
+                DestroyWindow(self.hwnd);
+            }
+            UnregisterClassW(self.class.as_ptr(), self.instance);
+        }
+    }
+}
+
 pub fn tray() -> Result<()> {
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -243,12 +293,21 @@ pub fn tray() -> Result<()> {
         };
         let name = wide("Wallpapers");
         data.szTip[..name.len()].copy_from_slice(&name);
+        let mut guard = TrayGuard {
+            hwnd,
+            instance,
+            class,
+            icon_added: false,
+            timer: 0,
+            data,
+        };
         ensure!(
-            Shell_NotifyIconW(NIM_ADD, &data) != 0,
+            Shell_NotifyIconW(NIM_ADD, &guard.data) != 0,
             "Cannot add tray icon"
         );
-        let timer = SetTimer(hwnd, 1, 3000, None);
-        ensure!(timer != 0, "Cannot monitor tray preferences");
+        guard.icon_added = true;
+        guard.timer = SetTimer(hwnd, 1, 3000, None);
+        ensure!(guard.timer != 0, "Cannot monitor tray preferences");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_TIMER && !Plan::load().is_some_and(|p| p.tray) {
@@ -257,8 +316,6 @@ pub fn tray() -> Result<()> {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        KillTimer(hwnd, timer);
-        Shell_NotifyIconW(NIM_DELETE, &data);
     }
     Ok(())
 }

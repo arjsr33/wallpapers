@@ -5,7 +5,16 @@ use crate::{bing::Photo, config};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, NaiveDate as Date};
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+};
+
+#[derive(Default)]
+pub(super) struct SessionCache {
+    inaturalist_months: HashMap<(i32, u32), Value>,
+    met_objects: Option<Vec<u64>>,
+}
 
 fn json(http: &ureq::Agent, url: &str) -> Result<Value> {
     Ok(serde_json::from_str(&get(http, url)?)?)
@@ -52,6 +61,10 @@ fn photo(
 // All Commons-backed channels use the original file record to check licensing.
 // Keep MediaWiki API traffic serial and do not accept arbitrary download hosts.
 static COMMONS: Mutex<()> = Mutex::new(());
+// Serialize Openverse search calls and retry backoff file access across channels.
+static OPENVERSE: Mutex<()> = Mutex::new(());
+static PICKS_LOCK: Mutex<()> = Mutex::new(());
+
 fn query(http: &ureq::Agent, site: &str, params: &[(&str, &str)]) -> Result<Value> {
     let _guard = COMMONS.lock().unwrap_or_else(|e| e.into_inner());
     let mut url = url::Url::parse(site)?;
@@ -149,10 +162,14 @@ fn wikipedia(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
     }
     let item = &result["parse"];
     ensure!(item["title"] == template, "Wrong Wikipedia date");
+    // MediaWiki returns template images alphabetically; skip SVG/icon assets to
+    // reach the actual featured still photograph.
     let Some(name) = item["images"]
         .as_array()
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|n| file_ok(n))
     else {
         return Ok(None);
     };
@@ -160,7 +177,15 @@ fn wikipedia(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
 }
 fn openart(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
     let calendar = format!("https://openartarchive.com/werk-des-tages/?tag={day}");
-    let html = get(http, &calendar)?;
+    let html = match get(http, &calendar) {
+        Ok(h) => h,
+        Err(e) => {
+            if let Some(ureq::Error::Status(404, _)) = e.downcast_ref::<ureq::Error>() {
+                return Ok(None);
+            }
+            return Err(e);
+        }
+    };
     // Follow only the selected work. Do not import archive lists or descriptions.
     if !html.contains(&format!("rel=\"canonical\" href=\"{calendar}\"")) {
         return Ok(None);
@@ -184,14 +209,16 @@ fn openart(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
     named_commons(http, Provider::OpenArt, day, &format!("File:{decoded}"))
 }
 
-// Openverse limits anonymous searches. Keep a small date-to-file-ID cache,
-// never URLs or downloaded photos. Recheck the original file on every use.
+// Keep a small date-to-ID cache for date-based collection picks so revisiting
+// a date remains stable even as catalog rankings change.
 fn remembered_id(p: Provider, d: Date) -> Option<u64> {
+    let _guard = PICKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let id = config::read::<BTreeMap<Date, u64>>(&config::root().join(format!("picks-{p:?}.json")))
         .ok()?;
     id.get(&d).copied()
 }
 fn remember_id(p: Provider, d: Date, id: u64) {
+    let _guard = PICKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let name = format!("picks-{p:?}.json");
     let mut ids: BTreeMap<Date, u64> = config::get(&name);
     if ids.insert(d, id) == Some(id) {
@@ -202,6 +229,14 @@ fn remember_id(p: Provider, d: Date, id: u64) {
     }
     let _ = config::put(&name, &ids);
 }
+fn has_word(haystack: &str, needle: &str) -> bool {
+    if needle.contains(' ') {
+        return haystack.contains(needle);
+    }
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == needle || w.strip_suffix('s') == Some(needle))
+}
 fn search_ids(data: &Value, term: &str) -> Vec<u64> {
     let mut ids = vec![];
     for row in data["results"].as_array().into_iter().flatten() {
@@ -210,7 +245,7 @@ fn search_ids(data: &Value, term: &str) -> Vec<u64> {
             || !matches!(row["license"].as_str(), Some("cc0" | "pdm"))
             || row["width"].as_u64().unwrap_or_default() < 3840
             || row["height"].as_u64().unwrap_or_default() < 2160
-            || !title.contains(term)
+            || !has_word(&title, term)
             || !file_ok(row["url"].as_str().unwrap_or(""))
             || [
                 "museum",
@@ -246,6 +281,27 @@ fn search_ids(data: &Value, term: &str) -> Vec<u64> {
                 "insignia",
                 "emblem",
                 "collage",
+                "nga ",
+                "engraving",
+                "etching",
+                "lithograph",
+                "watercolor",
+                "published 1",
+                "mound,",
+                "estuary",
+                "cruise",
+                "plaque",
+                "gravestone",
+                "postcard",
+                "stamp",
+                "specimen",
+                "taxidermy",
+                "fossil",
+                "herbarium",
+                "exhibition",
+                "interior",
+                "plate ",
+                "woodcut",
             ]
             .iter()
             .any(|x| title.contains(x))
@@ -263,8 +319,9 @@ fn search_ids(data: &Value, term: &str) -> Vec<u64> {
     ids
 }
 fn openverse_search(http: &ureq::Agent, url: &str) -> Option<Value> {
-    // Anonymous searches share a quota. Respect a 429 across date ranges and
-    // future launches, and use the reviewed reserve until the quota resets.
+    // Anonymous searches share a quota. Serialize across channels, respect 429
+    // across date ranges and future launches, and fall back to the reserve list.
+    let _guard = OPENVERSE.lock().unwrap_or_else(|e| e.into_inner());
     let now = chrono::Utc::now().timestamp();
     let file = "openverse-retry.json";
     if config::get::<i64>(file) > now {
@@ -305,6 +362,10 @@ fn openverse(http: &ureq::Agent, p: Provider, day: Date) -> Result<Option<Photo>
                 "sunset",
                 "volcano",
                 "river",
+                "desert",
+                "cliff",
+                "aurora",
+                "highlands",
             ],
             &[
                 21067787, 70633758, 77370294, 34954757, 77370293, 52271031, 148413349,
@@ -320,15 +381,18 @@ fn openverse(http: &ureq::Agent, p: Provider, day: Date) -> Result<Option<Photo>
                 "puffin",
                 "giraffe",
                 "zebra",
-                "elk",
                 "eagle",
                 "pelican",
-                "otter",
                 "penguin",
                 "owl",
                 "bison",
                 "flamingo",
                 "fox",
+                "deer",
+                "tiger",
+                "elephant",
+                "dolphin",
+                "squirrel",
             ],
             &[147827202, 66264377, 7212179, 79860258, 144067958],
         ),
@@ -338,9 +402,18 @@ fn openverse(http: &ureq::Agent, p: Provider, day: Date) -> Result<Option<Photo>
                 "skyscrapers",
                 "cityscape",
                 "downtown",
-                "skyline",
-                "cityscape",
-                "skyline",
+                "bridge",
+                "harbor",
+                "cathedral",
+                "waterfront",
+                "boulevard",
+                "castle",
+                "citadel",
+                "plaza",
+                "lighthouse",
+                "promenade",
+                "viaduct",
+                "old town",
             ],
             &[163897791, 59053766, 155034983, 150700866, 47302203],
         ),
@@ -351,8 +424,9 @@ fn openverse(http: &ureq::Agent, p: Provider, day: Date) -> Result<Option<Photo>
         candidates.push(id);
     } else {
         let term = terms[position(day, terms.len())];
+        let encoded = url::form_urlencoded::byte_serialize(term.as_bytes()).collect::<String>();
         let url = format!(
-            "https://api.openverse.org/v1/images/?q={term}&license=cc0,pdm&aspect_ratio=wide&size=large&page_size=20&source=wikimedia"
+            "https://api.openverse.org/v1/images/?q={encoded}&license=cc0,pdm&aspect_ratio=wide&size=large&page_size=20&source=wikimedia"
         );
         if let Some(data) = openverse_search(http, &url) {
             candidates = search_ids(&data, term);
@@ -389,15 +463,15 @@ fn openverse(http: &ureq::Agent, p: Provider, day: Date) -> Result<Option<Photo>
     bail!("No verified public-domain image")
 }
 
-// These ID lists refer to records in the public museum catalogs. Retrieve
-// current credits, license flags and image links directly from each museum.
-const MET: &[u32] = &[
+// Verified reserve records in the public museum catalogs used as a deterministic
+// fallback when live catalog browsing is unavailable.
+const MET: &[u64] = &[
     436524, 437094, 436880, 436526, 436882, 436838, 437095, 436527, 436840, 437102, 436528, 436875,
     436530, 437103, 436879, 436890, 437096, 436889, 436525, 436532, 437097, 436883, 436884, 436845,
     437093, 436839, 437098, 436533, 436899, 437099, 436877, 436868, 436892, 436866, 437142, 436529,
     436870, 437092, 436896, 437101,
 ];
-const CLEVELAND: &[u32] = &[
+const CLEVELAND: &[u64] = &[
     141639, 92936, 150100, 136510, 172815, 146148, 134072, 149112, 115405, 148365, 143602, 84745,
     151904, 84731, 145148, 93014, 140408, 122351, 150968, 140324, 125234, 135185, 106088, 147017,
     140078, 314484, 128392, 136911, 147411, 314442, 171296, 135428, 160938, 144431, 136285, 139816,
@@ -407,16 +481,16 @@ const CLEVELAND: &[u32] = &[
 fn met_record(day: Date, item: &Value) -> Result<Photo> {
     ensure!(item["isPublicDomain"] == true, "No public-domain image");
     let url = |key| source_url(field(item, key)?, &["images.metmuseum.org"]);
+    let artist = item["artistDisplayName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown artist");
     photo(
         Provider::Met,
         day,
         field(item, "title")?.into(),
-        format!(
-            "{} · The Met · CC0",
-            item["artistDisplayName"]
-                .as_str()
-                .unwrap_or("Unknown artist")
-        ),
+        format!("{artist} · The Met · CC0"),
         source_url(
             field(item, "objectURL")?,
             &["www.metmuseum.org", "metmuseum.org"],
@@ -432,6 +506,9 @@ fn cleveland_record(day: Date, item: &Value) -> Result<Photo> {
         |image: &Value| source_url(field(image, "url")?, &["openaccess-cdn.clevelandart.org"]);
     let artist = item["creators"][0]["name"]
         .as_str()
+        .or_else(|| item["creators"][0]["description"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("Unknown artist");
     photo(
         Provider::Cleveland,
@@ -449,20 +526,105 @@ fn cleveland_record(day: Date, item: &Value) -> Result<Photo> {
         )),
     )
 }
-fn museum(http: &ureq::Agent, day: Date, p: Provider) -> Result<Option<Photo>> {
-    let ids = if p == Provider::Met { MET } else { CLEVELAND };
-    for &id in ids.iter().cycle().skip(position(day, ids.len())).take(3) {
-        let result = if p == Provider::Met {
-            json(
-                http,
-                &format!("https://collectionapi.metmuseum.org/public/collection/v1/objects/{id}"),
-            )
-            .and_then(|r| met_record(day, &r))
-        } else {
-            json(http,&format!("https://openaccess-api.clevelandart.org/api/artworks/{id}?fields=id,title,url,images,creators,share_license_status"))
-                .and_then(|r|cleveland_record(day,&r["data"]))
-        };
-        if let Ok(item) = result {
+fn met(http: &ureq::Agent, day: Date, session: &mut SessionCache) -> Result<Option<Photo>> {
+    let fetch_one = |id: u64| {
+        json(
+            http,
+            &format!("https://collectionapi.metmuseum.org/public/collection/v1/objects/{id}"),
+        )
+        .and_then(|r| met_record(day, &r))
+    };
+    if let Some(id) = remembered_id(Provider::Met, day)
+        && let Ok(item) = fetch_one(id)
+    {
+        return Ok(Some(item));
+    }
+    // Browse the full European Paintings catalog (~2,600 works) before falling back to reserve.
+    if session.met_objects.is_none()
+        && let Ok(data) = json(
+            http,
+            "https://collectionapi.metmuseum.org/public/collection/v1/objects?departmentIds=11",
+        )
+        && let Some(arr) = data["objectIDs"].as_array()
+    {
+        let ids: Vec<u64> = arr.iter().filter_map(Value::as_u64).collect();
+        if !ids.is_empty() {
+            session.met_objects = Some(ids);
+        }
+    }
+    if let Some(ids) = &session.met_objects {
+        let step = 37usize;
+        let base = (position(day, ids.len()) * step) % ids.len();
+        for offset in 0..4 {
+            let id = ids[(base + offset * 7) % ids.len()];
+            if let Ok(item) = fetch_one(id) {
+                remember_id(Provider::Met, day, id);
+                return Ok(Some(item));
+            }
+        }
+    }
+    for &id in MET.iter().cycle().skip(position(day, MET.len())).take(3) {
+        if let Ok(item) = fetch_one(id) {
+            remember_id(Provider::Met, day, id);
+            return Ok(Some(item));
+        }
+    }
+    bail!("No open-access museum image available")
+}
+
+fn cleveland(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
+    let fetch_one = |id: u64| {
+        json(
+            http,
+            &format!("https://openaccess-api.clevelandart.org/api/artworks/{id}?fields=id,title,url,images,creators,share_license_status"),
+        )
+        .and_then(|r| cleveland_record(day, &r["data"]))
+    };
+    if let Some(id) = remembered_id(Provider::Cleveland, day)
+        && let Ok(item) = fetch_one(id)
+    {
+        return Ok(Some(item));
+    }
+    // Deterministically sample across thousands of CC0 paintings in the open-access catalog.
+    let skip = (position(day, 3200) * 17) % 3200;
+    let query_url = format!(
+        "https://openaccess-api.clevelandart.org/api/artworks/?cc0=1&has_image=1&type=Painting&limit=8&skip={skip}&fields=id,title,url,images,creators,share_license_status"
+    );
+    if let Ok(data) = json(http, &query_url)
+        && let Some(rows) = data["data"].as_array()
+    {
+        // Prefer landscape paintings >= 1920px wide when available, else first qualifying CC0 painting.
+        let mut fallback = None;
+        for row in rows {
+            if let Ok(item) = cleveland_record(day, row) {
+                let id = row["id"].as_u64();
+                let wide = item.dimensions.is_some_and(|(w, h)| w >= 1920 && w >= h);
+                if wide {
+                    if let Some(id) = id {
+                        remember_id(Provider::Cleveland, day, id);
+                    }
+                    return Ok(Some(item));
+                }
+                if fallback.is_none() {
+                    fallback = Some((id, item));
+                }
+            }
+        }
+        if let Some((id, item)) = fallback {
+            if let Some(id) = id {
+                remember_id(Provider::Cleveland, day, id);
+            }
+            return Ok(Some(item));
+        }
+    }
+    for &id in CLEVELAND
+        .iter()
+        .cycle()
+        .skip(position(day, CLEVELAND.len()))
+        .take(3)
+    {
+        if let Ok(item) = fetch_one(id) {
+            remember_id(Provider::Cleveland, day, id);
             return Ok(Some(item));
         }
     }
@@ -539,10 +701,28 @@ fn wildlife_photo(day: Date, entry: &Value) -> Option<Photo> {
     }
     let size = &selected["original_dimensions"];
     let user = entry["user"]["login"].as_str()?;
+    // Prefer English common name from taxon metadata so non-Latin species_guess
+    // strings still render cleanly, falling back to species_guess then scientific name.
+    let title = entry["taxon"]["preferred_common_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            entry["species_guess"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            entry["taxon"]["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })?;
     photo(
         Provider::Inaturalist,
         day,
-        entry["species_guess"].as_str()?.into(),
+        title.into(),
         format!("@{user} · iNaturalist · CC0"),
         source_url(
             entry["uri"].as_str()?,
@@ -560,7 +740,7 @@ fn wildlife_photo(day: Date, entry: &Value) -> Option<Photo> {
     )
     .ok()
 }
-fn wildlife(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
+fn wildlife(http: &ureq::Agent, day: Date, session: &mut SessionCache) -> Result<Option<Photo>> {
     // Use a completed month to avoid depending on observations made today.
     let end = day
         .with_day(1)
@@ -568,11 +748,20 @@ fn wildlife(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
         .pred_opt()
         .context("Date out of range")?;
     let start = end.with_day(1).unwrap();
-    let fields = "id,uri,species_guess,user.login,photos.id,photos.license_code,photos.url,photos.original_dimensions.width,photos.original_dimensions.height,photos.hidden";
-    let url = format!(
-        "https://api.inaturalist.org/v2/observations?quality_grade=research&photo_license=cc0&order_by=votes&per_page=100&iconic_taxa=Aves,Mammalia&d1={start}&d2={end}&fields={fields}"
-    );
-    let result = json(http, &url)?;
+    let month_key = (start.year(), start.month());
+    let result = if let Some(cached) = session.inaturalist_months.get(&month_key) {
+        cached
+    } else {
+        let fields = "id,uri,species_guess,taxon.preferred_common_name,taxon.name,user.login,photos.id,photos.license_code,photos.url,photos.original_dimensions.width,photos.original_dimensions.height,photos.hidden";
+        let url = format!(
+            "https://api.inaturalist.org/v2/observations?quality_grade=research&photo_license=cc0&order_by=votes&per_page=100&iconic_taxa=Aves,Mammalia&d1={start}&d2={end}&locale=en&fields={fields}"
+        );
+        let fetched = json(http, &url)?;
+        session
+            .inaturalist_months
+            .entry(month_key)
+            .or_insert(fetched)
+    };
     let choices: Vec<_> = result["results"]
         .as_array()
         .context("Missing observations")?
@@ -601,14 +790,20 @@ fn wildlife(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
     Ok(Some(selected))
 }
 
-pub(super) fn daily(http: &ureq::Agent, day: Date, p: Provider) -> Result<Option<Photo>> {
+pub(super) fn daily(
+    http: &ureq::Agent,
+    day: Date,
+    p: Provider,
+    session: &mut SessionCache,
+) -> Result<Option<Photo>> {
     match p {
         Provider::Wikipedia => wikipedia(http, day),
         Provider::OpenArt => openart(http, day),
         Provider::OvNature | Provider::OvWildlife | Provider::OvCities => openverse(http, p, day),
-        Provider::Inaturalist => wildlife(http, day),
+        Provider::Inaturalist => wildlife(http, day, session),
         Provider::Library => library(day).map(Some),
-        Provider::Met | Provider::Cleveland => museum(http, day, p),
+        Provider::Met => met(http, day, session),
+        Provider::Cleveland => cleveland(http, day),
         _ => unreachable!(),
     }
 }
@@ -649,6 +844,12 @@ mod tests {
         assert_eq!(valid(&item), vec![111]);
         for (key, value) in [
             ("title", json!("Eagle sculpture")),
+            (
+                "title",
+                json!("Wood Ibis and Flamingo, published 1808, NGA 73722"),
+            ),
+            ("title", json!("Elk Mound, Wisconsin")),
+            ("title", json!("Jurassic Coast Cruise - Otter Estuary")),
             ("license", json!("by")),
             ("width", json!(1920)),
             ("source", json!("other")),
@@ -662,11 +863,12 @@ mod tests {
     }
     #[test]
     fn wildlife_only_accepts_qualifying_individual_photos() {
-        let mut obs = json!({"user":{"login":"observer"},"species_guess":"Cormorant","license_code":"cc0","uri":"https://www.inaturalist.org/observations/42",
+        let mut obs = json!({"user":{"login":"observer"},"species_guess":"Свиристель","taxon":{"preferred_common_name":"Bohemian Waxwing","name":"Bombycilla garrulus"},"license_code":"cc0","uri":"https://www.inaturalist.org/observations/42",
             "photos":[{"url":"https://inaturalist-open-data.s3.amazonaws.com/photos/7/square.jpg","original_dimensions":{"width":2048,"height":1585},"license_code":"cc-by"}]});
         assert!(wildlife_photo(DAY, &obs).is_none());
         obs["photos"][0]["license_code"] = json!("cc0");
         let p = wildlife_photo(DAY, &obs).unwrap();
+        assert_eq!(p.title, "Bohemian Waxwing");
         assert!(p.assets[0].ends_with("/original.jpg"));
         assert!(p.assets[1].ends_with("/large.jpg"));
         obs["photos"][0]["hidden"] = json!(true);
