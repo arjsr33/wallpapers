@@ -18,10 +18,14 @@ const MAX_SCAN_DEPTH: usize = 4;
 const MAX_SCAN_FILES: usize = 25_000;
 
 pub fn digest(path: &Path) -> Result<String> {
+    digest_while(path, &|| true)
+}
+fn digest_while(path: &Path, active: &dyn Fn() -> bool) -> Result<String> {
     let mut f = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut buf = [0; 32768];
     loop {
+        ensure!(active(), "Inspection cancelled");
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
@@ -179,7 +183,7 @@ impl Ledger {
                     .favorites
                     .contains(&crate::providers::photo_key(&r.id)))
     }
-    fn matches_owned_file(r: &Record, folder: &Path) -> Option<u64> {
+    fn matches_owned_file(r: &Record, folder: &Path, active: &dyn Fn() -> bool) -> Option<u64> {
         if r.hash.len() != 64 || r.modified == 0 || r.path.parent() != Some(folder) {
             return None;
         }
@@ -197,29 +201,39 @@ impl Ledger {
         if stamp(&r.path) != u128::from(r.modified) {
             return None;
         }
-        if digest(&r.path).ok().as_deref() != Some(r.hash.as_str()) {
+        if digest_while(&r.path, active).ok().as_deref() != Some(r.hash.as_str()) {
             return None;
         }
         Some(meta.len())
     }
-    pub fn eligible_for_expiry(&self, p: &Plan, picks: &Picks) -> Vec<(PathBuf, u64)> {
-        let Some(days) = p.delete_after_days else {
-            return Vec::new();
-        };
+    // Read-only. Count in place so even a large library doesn't need a second
+    // collection of paths. A cancelled scan never returns a partial result.
+    pub fn eligible_for_expiry(
+        &self,
+        p: &Plan,
+        picks: &Picks,
+        active: &dyn Fn() -> bool,
+    ) -> Option<(usize, u64)> {
+        let days = p.delete_after_days?;
         if !fs::symlink_metadata(&p.folder).is_ok_and(|d| d.is_dir()) {
-            return Vec::new();
+            return Some((0, 0));
         }
         let cutoff = now() - 86400 * i64::from(days);
-        let mut eligible = Vec::new();
+        let mut count = 0;
+        let mut total = 0;
         for r in &self.records {
+            if !active() {
+                return None;
+            }
             if !r.owned || r.saved > cutoff || Self::is_favorite(r, picks) {
                 continue;
             }
-            if let Some(bytes) = Self::matches_owned_file(r, &p.folder) {
-                eligible.push((r.path.clone(), bytes));
+            if let Some(bytes) = Self::matches_owned_file(r, &p.folder, active) {
+                count += 1;
+                total += bytes;
             }
         }
-        eligible
+        active().then_some((count, total))
     }
     pub(crate) fn expire(
         &mut self,
@@ -243,7 +257,7 @@ impl Ledger {
                 if !active() {
                     break;
                 }
-                if Self::matches_owned_file(r, &p.folder).is_some() && active() {
+                if Self::matches_owned_file(r, &p.folder, &|| true).is_some() && active() {
                     if fs::remove_file(&r.path).is_ok() {
                         n += 1;
                         r.owned = false;

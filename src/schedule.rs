@@ -15,6 +15,16 @@ pub fn pending() -> Option<Wake> {
     read(&root().join("next-wake.json")).ok()
 }
 
+// Older tickets have no owner. The matching login command is the fallback
+// for those installations. Keep Wake's on-disk fields compatible with 2.2.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Registration {
+    #[serde(flatten)]
+    pub wake: Wake,
+    #[serde(default)]
+    pub executable: Option<std::path::PathBuf>,
+}
+
 // Walk the real local timeline. This also finds the first valid minute after
 // a skipped local hour, without assuming that every day is 86,400 seconds.
 fn next_boundary<T: TimeZone>(p: &Plan, start: &DateTime<T>) -> i64 {
@@ -90,7 +100,8 @@ pub fn guard() -> Result<fs::File> {
 }
 
 pub fn arm(at: i64) -> Result<()> {
-    let prior = pending();
+    let registration = read::<Registration>(&root().join("next-wake.json")).ok();
+    let prior = registration.as_ref().map(|r| r.wake);
     let mut token = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)?
         .as_nanos() as u64;
@@ -102,9 +113,15 @@ pub fn arm(at: i64) -> Result<()> {
         token,
     };
     // Write the ticket before registering, so a fast callback can see it.
-    put("next-wake.json", &alarm)?;
+    put(
+        "next-wake.json",
+        &Registration {
+            wake: alarm,
+            executable: Some(std::env::current_exe()?),
+        },
+    )?;
     if let Err(e) = install(alarm) {
-        if let Some(old) = prior {
+        if let Some(old) = registration {
             put("next-wake.json", &old)?;
         } else {
             let _ = fs::remove_file(root().join("next-wake.json"));

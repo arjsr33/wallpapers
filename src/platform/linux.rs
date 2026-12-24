@@ -12,6 +12,49 @@ fn autostart_file() -> PathBuf {
 pub fn autostart_exists() -> bool {
     autostart_file().exists()
 }
+pub fn detach_portable(path: &Path) -> Result<()> {
+    use crate::schedule;
+    ensure!(path.is_absolute(), "Expected absolute installation path");
+    let login = autostart_file();
+    let ticket = root().join("next-wake.json");
+    if !login.try_exists()? && !ticket.try_exists()? {
+        return Ok(());
+    }
+    let _guard = schedule::guard()?;
+    // current_exe resolves parent symlinks, including a symlinked data directory.
+    let target = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let expected = format!(
+        "Exec=\"{}\" --background",
+        escape_desktop_exec(&target.to_string_lossy())
+    );
+    let owns_login = login.try_exists()?
+        && fs::symlink_metadata(&login)?.is_file()
+        && fs::read_to_string(&login)?
+            .lines()
+            .find(|l| l.starts_with("Exec="))
+            == Some(expected.as_str());
+    let has_timer = ticket.try_exists()?;
+    let owns_timer = has_timer
+        && read::<schedule::Registration>(&ticket)?
+            .executable
+            .map_or(owns_login, |owner| owner == target);
+    // Keep both ownership markers for a retry if systemd is unavailable.
+    if owns_timer {
+        schedule::clear()?;
+    }
+    if owns_login {
+        autostart(false)?;
+    }
+    if (owns_login || owns_timer) && !login.try_exists()? && !ticket.try_exists()? {
+        for name in ["daily.json", "paused"] {
+            let file = root().join(name);
+            if file.try_exists()? {
+                fs::remove_file(file)?;
+            }
+        }
+    }
+    Ok(())
+}
 pub(crate) fn escape_desktop_exec(exe: &str) -> String {
     // Freedesktop Desktop Entry spec requires two levels of unescaping:
     // string-value unescaping (\ -> \\) and quoted-argument unescaping (", $, `, \).

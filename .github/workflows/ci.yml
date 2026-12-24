@@ -48,12 +48,30 @@ jobs:
           ls -lh artifacts/ci-dist
           (cd artifacts/ci-dist && sha256sum --check --strict SHA256SUMS)
           dpkg-deb --info artifacts/ci-dist/wallpapers_*_amd64.deb
+          tar xzf artifacts/ci-dist/Wallpapers-linux-x64.tar.gz
+          bash tests/portable.sh Wallpapers-linux-x64
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
         with:
           name: linux-x64-packages
           path: artifacts/ci-dist/
 
+  linux-timer:
+    name: Linux user timer
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x64-packages
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          tar xzf Wallpapers-linux-x64.tar.gz
+          python3 tests/native-scheduler.py Wallpapers-linux-x64/Wallpapers
   windows:
     name: Windows (check, test, build)
     runs-on: windows-latest
@@ -90,6 +108,8 @@ jobs:
           if (!$module -or ![Resources]::FindResource($module, 1, 14)) { throw 'Missing RT_GROUP_ICON' }
           $p = Start-Process $exe -ArgumentList '--version' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw 'Executable smoke test failed' }
+      - name: Check the running window and Task Scheduler
+        run: python tests/native-scheduler.py target/release/wallpapers.exe
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:

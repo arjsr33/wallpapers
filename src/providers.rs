@@ -548,6 +548,17 @@ pub fn catalog(
     include: bool,
     feeds: Feeds,
 ) -> Result<Collection> {
+    catalog_while(http, day, days, market, include, feeds, &|| true)
+}
+pub fn catalog_while(
+    http: &ureq::Agent,
+    day: Option<Date>,
+    days: usize,
+    market: &str,
+    include: bool,
+    feeds: Feeds,
+    active: &(dyn Fn() -> bool + Sync),
+) -> Result<Collection> {
     ensure!(
         (1..=8).contains(&days) && feeds.any(),
         "Choose 1–8 days and at least one provider"
@@ -620,7 +631,7 @@ pub fn catalog(
             .map(|_| {
                 scope.spawn(|| {
                     let mut collected = Vec::new();
-                    loop {
+                    while active() {
                         let Some(p) = queue.lock().unwrap().next() else {
                             break;
                         };
@@ -631,7 +642,7 @@ pub fn catalog(
             })
             .collect::<Vec<_>>();
         if feeds.bing {
-            match bing::catalog(http, day, days, market, include) {
+            match bing::catalog(http, day, days, market, include, active) {
                 Ok(c) => {
                     let covered = c
                         .photos

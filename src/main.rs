@@ -180,6 +180,10 @@ fn run() -> Result<()> {
         "--job" => worker::job(),
         "--toggle-pause" => worker::toggle(),
         "--disable" => Plan::default().save(),
+        #[cfg(target_os = "linux")]
+        "--detach-portable" => platform::detach_portable(std::path::Path::new(
+            args.get(1).context("Missing portable installation path")?,
+        )),
         "--next" | "--previous" => worker::step(if args[0] == "--next" { 1 } else { -1 })
             .map(|p| println!("{}", p.display())),
         "--check-update" => update::run().map(|v| println!("{v}")),

@@ -98,6 +98,8 @@ pub fn client() -> ureq::Agent {
         .user_agent(USER_AGENT)
         .timeout(Timeout::from_secs(25))
         .timeout_connect(Timeout::from_secs(8))
+        .max_idle_connections(4)
+        .max_idle_connections_per_host(2)
         .redirects(5)
         .build()
 }
@@ -457,6 +459,7 @@ pub fn catalog(
     days: usize,
     filter: &str,
     include: bool,
+    active: &dyn Fn() -> bool,
 ) -> Result<Collection> {
     ensure!((1..=8).contains(&days), "Use 1–8 days");
     let historical = day.is_some_and(|d| d < today() - Duration::days(8));
@@ -477,6 +480,7 @@ pub fn catalog(
         ..Default::default()
     };
     for batch in markets.chunks(if historical { 2 } else { 3 }) {
+        ensure!(active(), "Cancelled");
         std::thread::scope(|scope| {
             let handles = batch
                 .iter()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Optional per-user desktop integration for the portable Linux package.
 # Run `bash install.sh` to install or `bash install.sh --uninstall` to remove
-# only the portable launcher and binary (preserving user preferences and photos).
+# this portable installation and its Daily registration. Keep preferences and photos.
 set -euo pipefail
 cd "$(dirname "$0")"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -15,14 +15,19 @@ exec_path="${exec_path//\$/\\\\\$}"
 exec_path="${exec_path//\`/\\\\\`}"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
-    if [[ -f "$launcher" && ! -L "$launcher" ]] && grep -Fq "Exec=\"$exec_path\"" "$launcher"; then
+    ./Wallpapers --detach-portable "$app"
+    if [[ -f "$launcher" && ! -L "$launcher" ]] && grep -Fxq "Exec=\"$exec_path\"" "$launcher"; then
         rm -- "$launcher"
     fi
-    rm -f -- \
-        "$app" \
-        "$data/wallpapers/ThirdPartyNotices.txt" \
-        "$data/icons/hicolor/scalable/apps/io.github.arjsr33.Wallpapers.svg" \
-        "$data/icons/hicolor/256x256/apps/io.github.arjsr33.Wallpapers.png"
+    rm -f -- "$app" "$data/wallpapers/ThirdPartyNotices.txt"
+    for size in scalable 256x256; do
+        ext=png
+        [[ "$size" == scalable ]] && ext=svg
+        icon="$data/icons/hicolor/$size/apps/io.github.arjsr33.Wallpapers.$ext"
+        if [[ -f "$icon" && ! -L "$icon" ]] && cmp -s "share/${icon##*/}" "$icon"; then
+            rm -- "$icon"
+        fi
+    done
     rmdir --ignore-fail-on-non-empty "$data/wallpapers" 2>/dev/null || true
     if command -v update-desktop-database >/dev/null; then
         update-desktop-database "$data/applications" || true

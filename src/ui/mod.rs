@@ -1,6 +1,8 @@
 mod browse;
 mod daily;
+mod jobs;
 mod library;
+use jobs::Latest;
 mod system;
 mod widgets;
 
@@ -26,14 +28,12 @@ use std::{
 };
 use widgets::{Palette, apply_theme, note, palette, quality, texture};
 
-// Keep thumbnail textures small (160x104 = ~66 KiB each) and hold only ONE
-// focused hero preview texture (960x540) at a time. Compressed JPEG bytes are
-// bounded to 4 MiB so switching photos stays instant while slashing peak RAM.
-const THUMB_MAX_W: u32 = 160;
-const THUMB_MAX_H: u32 = 104;
-const HERO_MAX_W: u32 = 960;
-const HERO_MAX_H: u32 = 540;
-const PREVIEW_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
+// Bound retained pixels and compressed bytes independently of download quality.
+const THUMB_MAX_W: u32 = 128;
+const THUMB_MAX_H: u32 = 84;
+const HERO_MAX_W: u32 = 840;
+const HERO_MAX_H: u32 = 480;
+const PREVIEW_CACHE_MAX_BYTES: usize = 1024 * 1024;
 
 fn icon() -> image::RgbaImage {
     image::load_from_memory(include_bytes!("../../assets/App.png"))
@@ -41,6 +41,16 @@ fn icon() -> image::RgbaImage {
         .into_rgba8()
 }
 pub fn open() -> Result<()> {
+    #[cfg(windows)]
+    {
+        // SAFETY: static, NUL-terminated UTF-16 identifier, before any window opens.
+        let status = unsafe {
+            windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(
+                windows_sys::core::w!("io.github.arjsr33.Wallpapers"),
+            )
+        };
+        ensure!(status >= 0, "Windows could not register the app ID");
+    }
     let img = icon();
     let settings = SoftwareBackendAppConfiguration::new()
         .inner_size(Some(vec2(1060., 760.)))
@@ -58,7 +68,7 @@ pub fn open() -> Result<()> {
 
 #[derive(Default)]
 struct PreviewCache {
-    entries: VecDeque<(usize, Vec<u8>)>,
+    entries: VecDeque<(usize, Arc<Vec<u8>>)>,
     bytes: usize,
 }
 impl PreviewCache {
@@ -66,11 +76,11 @@ impl PreviewCache {
         self.entries.clear();
         self.bytes = 0;
     }
-    fn get(&self, index: usize) -> Option<&[u8]> {
+    fn get(&self, index: usize) -> Option<Arc<Vec<u8>>> {
         self.entries
             .iter()
             .find(|(i, _)| *i == index)
-            .map(|(_, b)| b.as_slice())
+            .map(|(_, b)| Arc::clone(b))
     }
     fn insert(&mut self, index: usize, data: Vec<u8>) {
         if data.len() > PREVIEW_CACHE_MAX_BYTES / 2 {
@@ -88,18 +98,19 @@ impl PreviewCache {
             self.bytes = self.bytes.saturating_sub(old.len());
         }
         self.bytes += data.len();
-        self.entries.push_back((index, data));
+        self.entries.push_back((index, Arc::new(data)));
     }
 }
 
 pub(super) enum Event {
-    Catalog(u64, bing::Collection),
+    Catalog(u64, Result<bing::Collection>),
     Preview(
         Arc<AtomicBool>,
         usize,
         Result<(image::RgbaImage, Option<image::RgbaImage>, Vec<u8>)>,
     ),
-    Hero(u64, usize, Result<image::RgbaImage>),
+    Hero(HeroRequest, Result<image::RgbaImage>),
+    Cleanup(Arc<AtomicBool>, String),
     Sizes(SizeReport),
     Folder(bool, Option<PathBuf>),
     Files(Vec<crate::library::Item>),
@@ -114,7 +125,35 @@ enum Page {
     Daily,
     System,
 }
+pub(super) struct HeroRequest {
+    catalog: u64,
+    revision: u64,
+    index: usize,
+    key: String,
+}
+impl HeroRequest {
+    fn current(&self, catalog: u64, revision: u64, index: usize, key: &str) -> bool {
+        self.catalog == catalog
+            && self.revision == revision
+            && self.index == index
+            && self.key == key
+    }
+}
+
+#[derive(Default)]
+struct Workers {
+    catalog: Latest,
+    thumbnails: Latest,
+    hero: Latest,
+    local: Latest,
+    cleanup: Latest,
+}
+
 struct App {
+    jobs: Workers,
+    catalog_loading: bool,
+    cleanup: Option<daily::Cleanup>,
+    trace: Option<std::time::Instant>,
     pub(super) ctx: Context,
     pub(super) http: ureq::Agent,
     logo: TextureHandle,
@@ -155,20 +194,29 @@ struct App {
     pub(super) local_dims: Option<(u32, u32)>,
     pub(super) local_loading: bool,
     local_gen: u64,
-    pub(super) cleanup_preview: Option<String>,
+
     pub(super) launcher_warning: Option<String>,
 }
 
 impl App {
     fn new(ctx: Context) -> Self {
         let prefs = Preferences::load();
+        let plan = Plan::load().unwrap_or_else(|| Plan::for_prefs(&prefs));
+        let mut app = Self::init(ctx, prefs, plan, Picks::load());
+        app.refresh();
+        app
+    }
+    fn init(ctx: Context, prefs: Preferences, plan: Plan, picks: Picks) -> Self {
         apply_theme(&ctx, prefs.theme);
         let (tx, rx) = mpsc::channel();
-        let plan = Plan::load().unwrap_or_else(|| Plan::for_prefs(&prefs));
         let logo_img = image::DynamicImage::ImageRgba8(icon())
             .thumbnail(80, 80)
             .into_rgba8();
-        let mut app = Self {
+        Self {
+            jobs: Default::default(),
+            catalog_loading: false,
+            cleanup: None,
+            trace: std::env::var_os("WALLPAPERS_BENCH").map(|_| std::time::Instant::now()),
             logo: texture(&ctx, "logo", logo_img),
             http: bing::client(),
             ctx,
@@ -181,7 +229,7 @@ impl App {
             stop: Default::default(),
             prefs,
             plan,
-            picks: Picks::load(),
+            picks,
             day: today(),
             month: None,
             region: 0,
@@ -209,11 +257,9 @@ impl App {
             local_dims: None,
             local_loading: false,
             local_gen: 0,
-            cleanup_preview: None,
+
             launcher_warning: platform::launcher_conflict(),
-        };
-        app.refresh();
-        app
+        }
     }
     fn pal(&self) -> Palette {
         palette(self.prefs.theme)
@@ -237,7 +283,17 @@ impl App {
             ctx.request_repaint();
         });
     }
+    fn can_navigate(&self) -> bool {
+        !self.downloading && (self.busy.is_none() || self.catalog_loading)
+    }
     pub(super) fn refresh(&mut self) {
+        if !self.can_navigate() {
+            return;
+        }
+        self.catalog_loading = true;
+        self.hero_gen = self.hero_gen.wrapping_add(1);
+        self.jobs.hero.clear();
+        self.jobs.thumbnails.clear();
         self.catalog_gen = self.catalog_gen.wrapping_add(1);
         let rev = self.catalog_gen;
         self.preview_cancel.store(true, Ordering::Relaxed);
@@ -259,10 +315,12 @@ impl App {
         let http = self.http.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let res = providers::catalog(&http, Some(day), 1, market, false, feeds)
-                .map(|c| Event::Catalog(rev, c));
-            let _ = tx.send(res);
+        let cancel = self.preview_cancel.clone();
+        self.jobs.catalog.submit(move || {
+            let res = providers::catalog_while(&http, Some(day), 1, market, false, feeds, &|| {
+                !cancel.load(Ordering::Relaxed)
+            });
+            let _ = tx.send(Ok(Event::Catalog(rev, res)));
             ctx.request_repaint();
         });
     }
@@ -281,18 +339,27 @@ impl App {
             return;
         };
         self.hero_gen = self.hero_gen.wrapping_add(1);
-        let rev = self.hero_gen;
-        let cached = self.preview_cache.get(index).map(|b| b.to_vec());
+        let request = HeroRequest {
+            catalog: self.catalog_gen,
+            revision: self.hero_gen,
+            index,
+            key: photo.key(),
+        };
+        let cached = self.preview_cache.get(index);
+        let cancel = self.preview_cancel.clone();
         let http = self.http.clone();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        self.jobs.hero.submit(move || {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             let img = match cached {
                 Some(bytes) => bing::decode_scaled(&bytes, HERO_MAX_W, HERO_MAX_H),
                 None => bing::preview_bytes(&http, &photo)
                     .and_then(|bytes| bing::decode_scaled(&bytes, HERO_MAX_W, HERO_MAX_H)),
             };
-            let _ = tx.send(Ok(Event::Hero(rev, index, img)));
+            let _ = tx.send(Ok(Event::Hero(request, img)));
             ctx.request_repaint();
         });
     }
@@ -305,7 +372,7 @@ impl App {
         let rev = self.local_gen;
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        self.jobs.local.submit(move || {
             let res = platform::decode(&path).map(|img| {
                 let dims = (img.width(), img.height());
                 let scaled = img.thumbnail(800, 520).into_rgba8();
@@ -316,6 +383,7 @@ impl App {
         });
     }
     fn receive(&mut self) {
+        self.invalidate_cleanup();
         let mut received = false;
         while let Ok(result) = self.rx.try_recv() {
             received = true;
@@ -323,12 +391,14 @@ impl App {
                 &result,
                 Ok(Event::Preview(..)
                     | Event::Hero(..)
+                    | Event::Cleanup(..)
                     | Event::LocalPreview(..)
                     | Event::Progress(..))
             );
             if clear_busy {
                 if let Ok(Event::Catalog(rev, _)) = &result {
                     if *rev == self.catalog_gen {
+                        self.catalog_loading = false;
                         self.busy = None;
                     }
                 } else {
@@ -349,6 +419,22 @@ impl App {
                 Ok(Event::Catalog(rev, c)) => {
                     if rev != self.catalog_gen {
                         continue;
+                    }
+                    let c = match c {
+                        Ok(c) => c,
+                        Err(e) => {
+                            self.message = format!("{e:#}");
+                            continue;
+                        }
+                    };
+                    if let Some(t) = self.trace {
+                        eprintln!(
+                            "catalog {:.3} {} {} {}",
+                            t.elapsed().as_secs_f64(),
+                            c.available,
+                            c.count,
+                            c.photos.len()
+                        );
                     }
                     self.coverage = format!("{} / {} feeds", c.available, c.count);
                     self.errors = c
@@ -397,6 +483,13 @@ impl App {
                     if !cancel.load(Ordering::Relaxed) && i < self.thumbs.len() {
                         self.preview_pending = self.preview_pending.saturating_sub(1);
                         if let Ok((thumb, maybe_hero, bytes)) = result {
+                            if let Some(t) = self.trace {
+                                eprintln!(
+                                    "thumbnail {:.3} {i} {}",
+                                    t.elapsed().as_secs_f64(),
+                                    maybe_hero.is_some()
+                                );
+                            }
                             self.thumbs[i] = Some(texture(&self.ctx, &format!("thumb-{i}"), thumb));
                             self.preview_cache.insert(i, bytes);
                             if i == self.focus {
@@ -409,12 +502,25 @@ impl App {
                         }
                     }
                 }
-                Ok(Event::Hero(rev, idx, result)) => {
-                    if rev == self.hero_gen
-                        && idx == self.focus
+                Ok(Event::Cleanup(cancel, summary)) => {
+                    if let Some(scan) = &mut self.cleanup
+                        && Arc::ptr_eq(&cancel, &scan.cancel)
+                        && !cancel.load(Ordering::Relaxed)
+                    {
+                        scan.summary = Some(summary);
+                    }
+                }
+                Ok(Event::Hero(request, result)) => {
+                    if let Some(photo) = self.photos.get(self.focus)
+                        && request.current(
+                            self.catalog_gen,
+                            self.hero_gen,
+                            self.focus,
+                            &photo.key(),
+                        )
                         && let Ok(img) = result
                     {
-                        self.hero = Some((idx, texture(&self.ctx, "hero", img)));
+                        self.hero = Some((self.focus, texture(&self.ctx, "hero", img)));
                     }
                 }
                 Ok(Event::Sizes(report)) => self.sizes = Some(report),
@@ -428,6 +534,8 @@ impl App {
                 }
                 Ok(Event::Folder(_, None)) => {}
                 Ok(Event::Files(files)) => {
+                    self.local_gen = self.local_gen.wrapping_add(1);
+                    self.jobs.local.clear();
                     self.files = files;
                     self.local = None;
                     self.local_image = None;
@@ -460,7 +568,7 @@ impl App {
     }
     fn previews(&mut self) {
         self.preview_pending = self.photos.len();
-        let photos = Arc::new(self.photos.clone());
+        let photos = self.photos.clone();
         let focus = self.focus;
         let http = self.http.clone();
         let tx = self.tx.clone();
@@ -468,7 +576,7 @@ impl App {
         let cancel = self.preview_cancel.clone();
         // Single sequential worker prioritizes the focused photo first and caps
         // peak decoder memory by decoding only one image at a time.
-        std::thread::spawn(move || {
+        self.jobs.thumbnails.submit(move || {
             let mut order: Vec<usize> = Vec::with_capacity(photos.len());
             if focus < photos.len() {
                 order.push(focus);
@@ -483,6 +591,7 @@ impl App {
                     break;
                 }
                 let result = bing::preview_bytes(&http, &photos[i]).and_then(|bytes| {
+                    ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
                     let img = image::load_from_memory(&bytes)?;
                     let thumb = img.thumbnail(THUMB_MAX_W, THUMB_MAX_H).into_rgba8();
                     let hero = if i == focus {
@@ -679,7 +788,7 @@ impl App {
                         toggle_fav = true;
                     }
                 }
-                if i.key_pressed(Key::R) && !self.downloading {
+                if i.key_pressed(Key::R) && self.can_navigate() {
                     do_refresh = true;
                 }
             }
@@ -700,10 +809,10 @@ impl App {
                 self.message = e.to_string();
             }
         }
-        if day_delta < 0 && !self.downloading {
+        if day_delta < 0 && self.can_navigate() {
             self.day = self.day.pred_opt().unwrap_or(self.day);
             self.refresh();
-        } else if day_delta > 0 && self.day < today() && !self.downloading {
+        } else if day_delta > 0 && self.day < today() && self.can_navigate() {
             self.day += Duration::days(1);
             self.refresh();
         } else if do_refresh {
@@ -752,7 +861,7 @@ impl App {
                                 ui.label(" ");
                             } else if ui
                                 .add_enabled(
-                                    d <= today() && !self.downloading,
+                                    d <= today() && self.can_navigate(),
                                     Button::selectable(self.day == d, d.day().to_string())
                                         .min_size(vec2(41., 31.)),
                                 )
@@ -876,10 +985,16 @@ impl egui_software_backend::App for App {
                             {
                                 // Release local preview texture when leaving Library to keep idle RSS minimal.
                                 if self.tab == Page::Library && page != Page::Library {
+                                    self.jobs.local.clear();
+                                    self.local_gen = self.local_gen.wrapping_add(1);
+                                    self.local = None;
+                                    self.local_loading = false;
+                                    self.files = Vec::new();
                                     self.local_image = None;
                                     self.local_dims = None;
                                     Self::trim_memory();
                                 }
+                                self.cleanup = None;
                                 self.tab = page;
                                 self.message.clear();
                                 if page == Page::Library {
@@ -933,5 +1048,106 @@ impl egui_software_backend::App for App {
                 .on_hover_text(status);
             });
         self.popups();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        App::init(
+            Context::default(),
+            Preferences::default(),
+            Plan::default(),
+            Picks::default(),
+        )
+    }
+
+    #[test]
+    fn progress_cancel_and_stale_failure_do_not_unlock_navigation() {
+        let mut app = app();
+        app.catalog_gen = 3;
+        app.downloading = true;
+        for step in 0..=3 {
+            app.tx
+                .send(Ok(Event::Progress(format!("Downloading {step} / 3…"))))
+                .unwrap();
+            app.tx
+                .send(Ok(Event::Catalog(2, Err(anyhow::anyhow!("stale")))))
+                .unwrap();
+            if step == 2 {
+                app.stop.store(true, Ordering::Relaxed);
+            }
+            app.receive();
+            assert!(!app.can_navigate());
+            app.refresh();
+            assert_eq!(app.catalog_gen, 3);
+            assert!(app.message.is_empty());
+            assert!(app.busy.is_some());
+        }
+        app.tx.send(Ok(Event::Message("Cancelled".into()))).unwrap();
+        app.receive();
+        assert!(app.can_navigate());
+        app.busy = Some("Choosing folder…".into());
+        assert!(!app.can_navigate());
+        app.catalog_loading = true;
+        assert!(app.can_navigate());
+    }
+
+    #[test]
+    fn same_index_requires_live_catalog_revision_and_photo() {
+        let r = HeroRequest {
+            catalog: 3,
+            revision: 7,
+            index: 0,
+            key: "bing:lake".into(),
+        };
+        assert!(r.current(3, 7, 0, "bing:lake"));
+        assert!(!r.current(4, 7, 0, "bing:lake"));
+        assert!(!r.current(3, 8, 0, "bing:lake"));
+        assert!(!r.current(3, 7, 0, "bing:sea"));
+        assert!(!r.current(3, 7, 1, "bing:lake"));
+    }
+
+    #[test]
+    fn compressed_cache_evicts_and_shares_storage() {
+        let mut cache = PreviewCache::default();
+        let half = PREVIEW_CACHE_MAX_BYTES / 2;
+        cache.insert(0, vec![1; half]);
+        let bytes = cache.get(0).unwrap();
+        assert!(Arc::ptr_eq(&bytes, &cache.get(0).unwrap()));
+        for i in 1..=4 {
+            cache.insert(i, vec![2; half]);
+            assert!(cache.bytes <= PREVIEW_CACHE_MAX_BYTES);
+        }
+        assert!(cache.get(0).is_none());
+        assert_eq!(bytes[0], 1);
+    }
+
+    #[test]
+    fn cleanup_results_expire_on_folder_or_retention_edits() {
+        let mut app = app();
+        for change_folder in [false, true] {
+            let cancel = Arc::new(AtomicBool::new(false));
+            app.plan.delete_after_days = Some(10);
+            app.cleanup = Some(daily::Cleanup {
+                folder: app.plan.folder.clone(),
+                days: Some(10),
+                cancel: cancel.clone(),
+                summary: None,
+            });
+            app.tx
+                .send(Ok(Event::Cleanup(cancel.clone(), "obsolete".into())))
+                .unwrap();
+            if change_folder {
+                app.plan.folder.push("another");
+            } else {
+                app.plan.delete_after_days = Some(7);
+            }
+            app.receive();
+            assert!(cancel.load(Ordering::Relaxed));
+            assert!(app.cleanup.is_none());
+        }
     }
 }

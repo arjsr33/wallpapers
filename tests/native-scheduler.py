@@ -1,0 +1,97 @@
+"""Exercise the real user timer on a disposable CI runner, with no downloads."""
+import ctypes
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+if os.environ.get("GITHUB_ACTIONS") != "true":
+    raise SystemExit("This test is for disposable GitHub Actions runners only")
+
+windows = sys.platform == "win32"
+exe = Path(sys.argv[1]).resolve(strict=True)
+
+
+def check_window(env):
+    with subprocess.Popen([exe], env=env) as app:
+        try:
+            user = ctypes.windll.user32
+            user.FindWindowW.restype = ctypes.c_void_p
+            user.SendMessageW.restype = ctypes.c_void_p
+            for _ in range(150):
+                assert app.poll() is None, "Picker exited on startup"
+                hwnd = ctypes.c_void_p(user.FindWindowW(None, "Wallpapers"))
+                pid = ctypes.c_uint()
+                if hwnd and user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and pid.value == app.pid:
+                    if any(user.SendMessageW(hwnd, 0x7F, size, 0) for size in [0, 1, 2]):
+                        print("Running Windows picker returned a window icon", flush=True)
+                        return
+                time.sleep(0.1)
+            raise AssertionError("No picker window with icon")
+        finally:
+            app.terminate()
+            app.wait(timeout=10)
+
+
+with tempfile.TemporaryDirectory() as profile:
+    home = Path(profile)
+    data = home / "test data"
+    state = data / "BingWallpapers"
+    env = dict(os.environ, HOME=profile, LOCALAPPDATA=str(data), XDG_DATA_HOME=str(data),
+               XDG_CONFIG_HOME=str(home / "config"), GSETTINGS_BACKEND="memory")
+    ticket = state / "next-wake.json"
+
+    def run(*args):
+        subprocess.run([exe, *args], env=env, check=True, timeout=30)
+        assert not (state / "task.pid").exists()
+
+    def registered(token):
+        if windows:
+            digest = hashlib.sha256(str(state).encode()).digest()
+            task = f"Wallpapers-{int.from_bytes(digest[:8], 'little'):x}"
+            return subprocess.run(["schtasks", "/Query", "/TN", task],
+                                  capture_output=True).returncode == 0
+        return subprocess.run(["systemctl", "--user", "is-active", "--quiet",
+                               f"wallpapers-{token}.timer"]).returncode == 0
+
+    if windows:
+        import winreg
+        # The disable command deletes the app's Run value. Expect a clean account.
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            try:
+                winreg.QueryValueEx(key, "BingWallpapersDaily")
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("Existing login entry")
+        check_window(env)
+    run("--background")
+    assert not ticket.exists()
+    state.mkdir(parents=True, exist_ok=True)
+    plan = state / "daily.json"
+    day = datetime.date.today().isoformat()
+    plan.write_text(json.dumps(dict(Enabled=True, Folder=profile, Since=day)))
+    (state / "service-v2.json").write_text(json.dumps(dict(
+        checked=int(time.time()), sync_day=day, revision=plan.stat().st_mtime_ns)))
+    try:
+        run("--background")
+        first = json.loads(ticket.read_text())["token"]
+        assert registered(first)
+        print("Sign-in command registered an OS alarm", flush=True)
+        run("--toggle-pause")
+        assert not ticket.exists() and not registered(first)
+        run("--toggle-pause")
+        second = json.loads(ticket.read_text())["token"]
+        assert first != second and registered(second)
+        run("--wake", str(first))
+        assert json.loads(ticket.read_text())["token"] == second
+        print("Pause, resume and rejection of stale wake passed", flush=True)
+    finally:
+        run("--disable")
+    assert not ticket.exists() and not plan.exists() and not registered(second)
+    print("Disable removed the OS alarm", flush=True)

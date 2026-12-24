@@ -23,8 +23,7 @@ impl App {
         ui.horizontal(|ui| {
             let original = (self.day, self.region);
             // Allow changing date/source unless a download or folder dialog is active.
-            let nav_enabled = self.busy.as_deref() != Some("Downloading…")
-                && self.busy.as_deref() != Some("Choosing folder…");
+            let nav_enabled = self.can_navigate();
             ui.add_enabled_ui(nav_enabled, |ui| {
                 if ui
                     .button("‹")
@@ -86,8 +85,7 @@ impl App {
                 });
             });
         });
-        let nav_enabled = self.busy.as_deref() != Some("Downloading…")
-            && self.busy.as_deref() != Some("Choosing folder…");
+        let nav_enabled = self.can_navigate();
         ui.horizontal(|ui| {
             ui.add_enabled_ui(nav_enabled, |ui| {
                 if category_bar(ui, &mut self.prefs.feeds) {

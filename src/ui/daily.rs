@@ -7,9 +7,69 @@ use super::{
 };
 use crate::{bing, config::*, library::Ledger, platform, schedule};
 use egui::*;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub(super) struct Cleanup {
+    pub folder: PathBuf,
+    pub days: Option<u32>,
+    pub cancel: Arc<AtomicBool>,
+    pub summary: Option<String>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
 
 impl App {
+    pub(super) fn invalidate_cleanup(&mut self) {
+        if self.cleanup.as_ref().is_some_and(|scan| {
+            scan.folder != self.plan.folder || scan.days != self.plan.delete_after_days
+        }) {
+            self.cleanup = None;
+        }
+    }
+    fn inspect_cleanup(&mut self) {
+        let plan = self.plan.clone();
+        let picks = self.picks.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cleanup = Some(Cleanup {
+            folder: plan.folder.clone(),
+            days: plan.delete_after_days,
+            cancel: cancel.clone(),
+            summary: None,
+        });
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        self.jobs.cleanup.submit(move || {
+            let active = || !cancel.load(Ordering::Relaxed);
+            if !active() {
+                return;
+            }
+            let text = match Ledger::load() {
+                Ok(ledger) => match ledger.eligible_for_expiry(&plan, &picks, &active) {
+                    Some((count, bytes)) => format!(
+                        "{count} owned file(s) ({}) currently qualify for deletion.",
+                        platform::mib(bytes)
+                    ),
+                    None => return,
+                },
+                Err(e) => format!("Could not inspect ledger: {e}"),
+            };
+            let _ = tx.send(Ok(super::Event::Cleanup(cancel, text)));
+            ctx.request_repaint();
+        });
+    }
     pub(super) fn daily(&mut self, ui: &mut Ui) {
+        self.invalidate_cleanup();
+        let mut inspect = false;
         let pal = self.pal();
         let theme = self.prefs.theme;
         ui.horizontal(|ui| {
@@ -18,7 +78,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, pal, "Save changes").clicked() {
                     let result = self.plan.save();
-                    self.cleanup_preview = None;
+                    self.cleanup = None;
                     self.show(
                         result,
                         if self.plan.enabled {
@@ -30,7 +90,7 @@ impl App {
                 }
                 if ui.button("Reset edits").clicked() {
                     self.plan = Plan::load().unwrap_or_else(|| Plan::for_prefs(&self.prefs));
-                    self.cleanup_preview = None;
+                    self.cleanup = None;
                 }
             });
         });
@@ -106,6 +166,7 @@ impl App {
                         category_bar(ui, &mut self.plan.feeds);
                         edit_path(ui, &mut self.plan.folder, ui.available_width() - 12.);
                     });
+                    self.invalidate_cleanup();
                     let p = &mut self.plan;
                     card(pal).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -203,14 +264,14 @@ impl App {
                                 .changed()
                             {
                                 p.delete_after_days = cleanup.then_some(30);
-                                self.cleanup_preview = None;
+                                self.cleanup = None;
                             }
                             if let Some(days) = &mut p.delete_after_days
                                 && ui
                                     .add(DragValue::new(days).range(1..=3650).suffix(" days"))
                                     .changed()
                             {
-                                self.cleanup_preview = None;
+                                self.cleanup = None;
                             }
                             let mut cap = p.cap_mib.is_some();
                             if ui.checkbox(&mut cap, "Stop saving at").changed() {
@@ -231,23 +292,20 @@ impl App {
                                     )
                                     .clicked()
                             {
-                                let preview = match Ledger::load() {
-                                    Ok(ledger) => {
-                                        let list = ledger.eligible_for_expiry(p, &self.picks);
-                                        let total_bytes: u64 = list.iter().map(|(_, b)| *b).sum();
-                                        format!(
-                                            "{} owned file(s) ({}) currently qualify for deletion.",
-                                            list.len(),
-                                            platform::mib(total_bytes)
-                                        )
-                                    }
-                                    Err(e) => format!("Could not inspect ledger: {e}"),
-                                };
-                                self.cleanup_preview = Some(preview);
+                                inspect = true;
                             }
                         });
-                        if let Some(preview) = &self.cleanup_preview {
-                            ui.colored_label(pal.danger, preview);
+                        if let Some(scan) = &self.cleanup {
+                            if let Some(summary) = &scan.summary {
+                                ui.colored_label(pal.danger, summary);
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.label("Checking daily files…");
+                                    if ui.button("Cancel inspection").clicked() {
+                                        self.cleanup = None;
+                                    }
+                                });
+                            }
                         }
                         note(
                             ui,
@@ -273,5 +331,8 @@ impl App {
                 });
             });
         });
+        if inspect {
+            self.inspect_cleanup();
+        }
     }
 }

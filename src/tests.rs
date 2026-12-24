@@ -425,9 +425,12 @@ fn cleanup_preview_and_hardened_safety_checks() {
     picks.favorites.insert(providers::photo_key("Met-20261201"));
 
     // Preview is strictly read-only and matches only the single safe candidate.
-    let preview = ledger.eligible_for_expiry(&p, &picks);
-    assert_eq!(preview.len(), 1);
-    assert_eq!(preview[0].0, ok_file);
+    let preview = ledger.eligible_for_expiry(&p, &picks, &|| true);
+    assert_eq!(
+        preview,
+        Some((1, std::fs::metadata(&ok_file).unwrap().len()))
+    );
+    assert_eq!(ledger.eligible_for_expiry(&p, &picks, &|| false), None);
     assert!(ok_file.exists());
 
     // When the folder is temporarily missing/unmounted, ownership must NOT be dropped.
