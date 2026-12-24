@@ -1,22 +1,48 @@
 #!/usr/bin/env bash
 # Optional per-user desktop integration for the portable Linux package.
+# Run `bash install.sh` to install or `bash install.sh --uninstall` to remove
+# only the portable launcher and binary (preserving user preferences and photos).
 set -euo pipefail
 cd "$(dirname "$0")"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 app="$data/wallpapers/Wallpapers"
 launcher="$data/applications/io.github.arjsr33.Wallpapers.desktop"
+# Quote the executable so spaces and special characters in a user's home directory remain valid.
+exec_path="${app//%/%%}"
+exec_path="${exec_path//\\/\\\\\\\\}"
+exec_path="${exec_path//\"/\\\\\"}"
+exec_path="${exec_path//\$/\\\\\$}"
+exec_path="${exec_path//\`/\\\\\`}"
+
+if [[ "${1:-}" == "--uninstall" ]]; then
+    if [[ -f "$launcher" && ! -L "$launcher" ]] && grep -Fq "Exec=\"$exec_path\"" "$launcher"; then
+        rm -- "$launcher"
+    fi
+    rm -f -- \
+        "$app" \
+        "$data/wallpapers/ThirdPartyNotices.txt" \
+        "$data/icons/hicolor/scalable/apps/io.github.arjsr33.Wallpapers.svg" \
+        "$data/icons/hicolor/256x256/apps/io.github.arjsr33.Wallpapers.png"
+    rmdir --ignore-fail-on-non-empty "$data/wallpapers" 2>/dev/null || true
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database "$data/applications" || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null; then
+        gtk-update-icon-cache --ignore-theme-index --force --quiet "$data/icons/hicolor" || true
+    fi
+    printf 'Removed per-user portable Wallpapers installation for %s (preferences and photos preserved).\n' "$USER"
+    exit 0
+fi
+
+if [[ -x /usr/bin/wallpapers ]]; then
+    printf 'Note: /usr/bin/wallpapers (Debian package) is also installed. This per-user launcher will take precedence until removed with `bash install.sh --uninstall`.\n' >&2
+fi
 
 install -Dm755 Wallpapers "$app"
 install -Dm644 ThirdPartyNotices.txt "$data/wallpapers/ThirdPartyNotices.txt"
 install -Dm644 share/io.github.arjsr33.Wallpapers.svg "$data/icons/hicolor/scalable/apps/io.github.arjsr33.Wallpapers.svg"
 install -Dm644 share/io.github.arjsr33.Wallpapers.png "$data/icons/hicolor/256x256/apps/io.github.arjsr33.Wallpapers.png"
 mkdir -p "$data/applications"
-# Quote the executable so spaces in a user's home directory remain valid.
-exec_path="${app//%/%%}"
-exec_path="${exec_path//\\/\\\\\\\\}"
-exec_path="${exec_path//\"/\\\\\"}"
-exec_path="${exec_path//\$/\\\\\$}"
-exec_path="${exec_path//\`/\\\\\`}"
 while IFS= read -r line; do
     if [[ $line == Exec=/usr/bin/wallpapers* ]]; then
         printf 'Exec="%s"%s\n' "$exec_path" "${line#Exec=/usr/bin/wallpapers}"

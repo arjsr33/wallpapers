@@ -1,7 +1,16 @@
 """Collect the license files for the locked native Linux and Windows dependency trees."""
 from pathlib import Path
 import json
+import re
 import subprocess
+
+
+def app_version():
+    cargo_toml = Path("Cargo.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"([^"]+)"', cargo_toml, re.MULTILINE)
+    if not match:
+        raise RuntimeError("Could not read package version from Cargo.toml")
+    return match.group(1)
 
 
 def cargo(*args):
@@ -30,7 +39,7 @@ def licenses(folder):
 
 
 texts = {}
-lines = ["Wallpapers 2.2.0", "Third-party components and license notices", ""]
+lines = [f"Wallpapers {app_version()}", "Third-party components and license notices", ""]
 for package in packages():
     folder = Path(package["manifest_path"]).parent
     license_ids = []

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (fmt, clippy, test, package)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run unit and integration tests
+        run: cargo test --locked --release
+      - name: Build Linux release packages
+        env:
+          WALLPAPERS_DIST_DIR: artifacts/ci-dist
+        run: |
+          cargo build --locked --release
+          mkdir -p artifacts/desktop/publish-linux-x64
+          cp target/release/wallpapers artifacts/desktop/publish-linux-x64/Wallpapers
+          bash packaging/package.sh artifacts/desktop --linux-only
+          ls -lh artifacts/ci-dist
+          (cd artifacts/ci-dist && sha256sum --check --strict SHA256SUMS)
+          dpkg-deb --info artifacts/ci-dist/wallpapers_*_amd64.deb
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-packages
+          path: artifacts/ci-dist/
+
+  windows:
+    name: Windows (check, test, build)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --release
+      - name: Build Windows executable
+        run: cargo build --locked --release
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-exe
+          path: target/release/wallpapers.exe

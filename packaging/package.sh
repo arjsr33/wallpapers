@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-build="${1:?Supply the directory containing the two publish folders}"
+build="${1:?Supply the directory containing the publish folders}"
+linux_only=false
+if [[ "${2:-}" == "--linux-only" ]]; then
+    linux_only=true
+fi
 version="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
 test -n "$version"
-mkdir -p dist
-cp "$build/publish-win-x64/Wallpapers.exe" dist/Wallpapers.exe
+out_dir="${WALLPAPERS_DIST_DIR:-dist}"
+mkdir -p "$out_dir"
+if [[ "$linux_only" == false ]]; then
+    cp "$build/publish-win-x64/Wallpapers.exe" "$out_dir/Wallpapers.exe"
+fi
 portable="Wallpapers-linux-x64.tar.gz"
 
 # Stage on a Unix filesystem so that package permissions also work from NTFS checkouts.
@@ -19,7 +26,7 @@ install -m644 packaging/io.github.arjsr33.Wallpapers.desktop "$stage/$folder/sha
 for ext in png svg; do
     install -m644 "assets/App.$ext" "$stage/$folder/share/io.github.arjsr33.Wallpapers.$ext"
 done
-tar --owner=0 --group=0 -C "$stage" -czf "dist/$portable" "$folder"
+tar --owner=0 --group=0 -C "$stage" -czf "$out_dir/$portable" "$folder"
 
 pkg="$stage/deb"
 mkdir "$pkg"
@@ -47,5 +54,9 @@ Description: Browse and download daily photos from multiple sources
  and save wallpapers in 4K or other available sizes.
 EOF
 deb="wallpapers_${version}_amd64.deb"
-dpkg-deb --build --root-owner-group -Zgzip -z3 "$pkg" "dist/$deb"
-(cd dist && sha256sum Wallpapers.exe "$portable" "$deb" > SHA256SUMS)
+dpkg-deb --build --root-owner-group -Zgzip -z3 "$pkg" "$out_dir/$deb"
+if [[ "$linux_only" == false ]]; then
+    (cd "$out_dir" && sha256sum Wallpapers.exe "$portable" "$deb" > SHA256SUMS)
+else
+    (cd "$out_dir" && sha256sum "$portable" "$deb" > SHA256SUMS)
+fi
