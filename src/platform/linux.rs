@@ -174,6 +174,7 @@ fn screen(s: &str) -> Option<Screen> {
     let xy = &rest[start..];
     let separator = xy[1..].find(['+', '-'])? + 1;
     Some(Screen {
+        connector: None,
         width: w.split('/').next()?.parse().ok()?,
         height: rest[..start].split('/').next()?.parse().ok()?,
         x: xy[..separator].parse().ok()?,
@@ -181,14 +182,25 @@ fn screen(s: &str) -> Option<Screen> {
     })
 }
 pub fn screens() -> Result<Vec<Screen>> {
+    if env::var_os("WAYLAND_DISPLAY").is_some()
+        && let Ok(layout) = outputs::query()
+    {
+        return Ok(layout);
+    }
     let output = command("xrandr")
         .arg("--listmonitors")
         .output()
-        .context("Install xrandr for multiple monitors")?;
+        .context("No Wayland output geometry available. Install xrandr for the X11 fallback")?;
     let screens = String::from_utf8_lossy(&output.stdout)
         .lines()
         .skip(1)
-        .filter_map(|l| l.split_whitespace().nth(2).and_then(screen))
+        .filter_map(|l| {
+            let mut fields = l.split_whitespace();
+            let mut output = screen(fields.nth(2)?)?;
+            output.connector = fields.next().map(str::to_owned);
+            Some(output)
+        })
+        .filter(|s| s.width > 0 && s.height > 0)
         .collect::<Vec<_>>();
     ensure!(!screens.is_empty(), "No monitors reported by xrandr");
     Ok(screens)
@@ -198,12 +210,12 @@ fn span(paths: &[PathBuf], screens: &[Screen]) -> Result<PathBuf> {
     let y = screens.iter().map(|s| s.y).min().unwrap_or(0);
     let w = screens
         .iter()
-        .map(|s| (s.x - x) as u32 + s.width)
+        .map(|s| s.x.abs_diff(x).saturating_add(s.width))
         .max()
         .unwrap_or(0);
     let h = screens
         .iter()
-        .map(|s| (s.y - y) as u32 + s.height)
+        .map(|s| s.y.abs_diff(y).saturating_add(s.height))
         .max()
         .unwrap_or(0);
     ensure!(
@@ -212,8 +224,25 @@ fn span(paths: &[PathBuf], screens: &[Screen]) -> Result<PathBuf> {
     );
     let mut canvas = image::RgbImage::new(w, h);
     for (i, s) in screens.iter().enumerate() {
-        let img = decode(&paths[i % paths.len()])?
-            .resize_to_fill(s.width, s.height, image::imageops::FilterType::Triangle)
+        let path = &paths[i % paths.len()];
+        let source = match crate::imaging::jpeg_file(path, s.width, s.height, true) {
+            Ok((img, _)) => img,
+            Err(_) => decode(path)?,
+        };
+        // Crop before resizing to avoid an oversized intermediate for a
+        // panorama on a portrait display.
+        let (iw, ih) = (source.width(), source.height());
+        let cw =
+            (u64::from(ih) * u64::from(s.width) / u64::from(s.height)).clamp(1, iw.into()) as u32;
+        let ch =
+            (u64::from(iw) * u64::from(s.height) / u64::from(s.width)).clamp(1, ih.into()) as u32;
+        let cropped = if (iw, ih) == (cw, ch) {
+            source
+        } else {
+            source.crop_imm((iw - cw) / 2, (ih - ch) / 2, cw, ch)
+        };
+        let img = cropped
+            .resize_exact(s.width, s.height, image::imageops::FilterType::Triangle)
             .into_rgb8();
         image::imageops::replace(&mut canvas, &img, (s.x - x) as i64, (s.y - y) as i64);
     }
@@ -238,7 +267,62 @@ fn setting(schema: &str, name: &str, value: &str) -> Result<()> {
     );
     Ok(())
 }
-fn set_xfce(paths: &[PathBuf]) -> Result<()> {
+fn xfce_targets<'a>(properties: &'a str, active: &[&str]) -> Vec<(&'a str, usize)> {
+    let mut monitors = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for prop in properties.lines() {
+        let Some(base) = prop
+            .strip_suffix("/last-image")
+            .or_else(|| prop.strip_suffix("/image-path"))
+        else {
+            continue;
+        };
+        let key = base
+            .rsplit_once("/workspace")
+            .map_or(base, |(monitor, _)| monitor);
+        if key.starts_with("/backdrop/screen") && key.contains("/monitor") {
+            monitors.entry(key).or_default().push(prop);
+        }
+    }
+    // Ignore remembered, disconnected connectors only if we can match
+    // every active output. Older XFCE installations use numeric keys.
+    let matches = |key: &str, name: &str| {
+        key.rsplit_once("/monitor")
+            .is_some_and(|(_, id)| id == name)
+    };
+    if !active.is_empty()
+        && active
+            .iter()
+            .all(|name| monitors.keys().any(|key| matches(key, name)))
+    {
+        monitors.retain(|key, _| active.iter().any(|name| matches(key, name)));
+    }
+    monitors
+        .into_values()
+        .enumerate()
+        .flat_map(|(i, props)| props.into_iter().map(move |prop| (prop, i)))
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn workspaces_share_a_monitor_image() {
+    let rows = xfce_targets(
+        "/backdrop/screen0/monitorB/workspace1/last-image\n/backdrop/screen0/monitorA/workspace0/last-image\n/backdrop/screen0/monitorB/workspace0/last-image\n/backdrop/screen0/monitorA/workspace1/last-image\n/backdrop/screen1/monitorA/image-path\n/backdrop/screen1/monitorA/image-style",
+        &[],
+    );
+    assert_eq!(
+        rows.iter().map(|row| row.1).collect::<Vec<_>>(),
+        [0, 0, 1, 1, 2]
+    );
+    assert!(rows[0].0.contains("monitorA"));
+    let live = xfce_targets(
+        "/backdrop/screen0/monitorA/last-image\n/backdrop/screen0/monitorB/last-image",
+        &["B"],
+    );
+    assert_eq!(live, [("/backdrop/screen0/monitorB/last-image", 0)]);
+}
+
+fn set_xfce(paths: &[PathBuf], screens: &[Screen]) -> Result<()> {
     let list = command("xfconf-query")
         .args(["-c", "xfce4-desktop", "-l"])
         .output()
@@ -248,17 +332,14 @@ fn set_xfce(paths: &[PathBuf]) -> Result<()> {
         "{}",
         String::from_utf8_lossy(&list.stderr)
     );
-    let mut props: Vec<String> = String::from_utf8_lossy(&list.stdout)
-        .lines()
-        .filter(|l| l.ends_with("/last-image"))
-        .map(str::to_owned)
-        .collect();
-    props.sort();
+    let raw = String::from_utf8_lossy(&list.stdout);
+    let active: Option<Vec<_>> = screens.iter().map(|s| s.connector.as_deref()).collect();
+    let props = xfce_targets(&raw, active.as_deref().unwrap_or_default());
     ensure!(
         !props.is_empty(),
         "No XFCE desktop backdrop properties found"
     );
-    for (i, prop) in props.iter().enumerate() {
+    for (prop, i) in props {
         let file = &paths[i % paths.len()];
         let out = command("xfconf-query")
             .args(["-c", "xfce4-desktop", "-p", prop, "-s"])
@@ -272,7 +353,7 @@ fn set_xfce(paths: &[PathBuf]) -> Result<()> {
     }
     Ok(())
 }
-pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
+pub fn set_desktop(paths: &[PathBuf], screens: &[Screen]) -> Result<()> {
     let desktop = env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .to_lowercase();
@@ -295,7 +376,7 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let js = format!(
-                "var urls={}; var ds=desktops(); for(var i=0;i<ds.length;i++) {{var d=ds[i];d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=['Wallpaper','org.kde.image','General'];d.writeConfig('Image',urls[d.screen%urls.length]);}}",
+                "var urls={}; var ds=desktops(); for(var i=0;i<ds.length;i++) {{var d=ds[i];if(typeof d.screen!=='number'||!(d.screen>=0)||d.screen%1!==0)continue;d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=['Wallpaper','org.kde.image','General'];d.writeConfig('Image',urls[d.screen%urls.length]);}}",
                 serde_json::to_string(&uris)?
             );
             let call = |app: &str| {
@@ -316,7 +397,7 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
         return Ok(());
     }
     if desktop.contains("xfce") {
-        return set_xfce(paths);
+        return set_xfce(paths, screens);
     }
     let mate = desktop.contains("mate");
     let schema = if desktop.contains("cinnamon") {
@@ -331,7 +412,7 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
     let mut file = paths[0].clone();
     let state = root().join("previous-fit.txt");
     if paths.len() > 1 {
-        file = span(paths, &screens()?)?;
+        file = span(paths, screens)?;
         if !state.exists() {
             let mode = command("gsettings")
                 .args(["get", schema, "picture-options"])

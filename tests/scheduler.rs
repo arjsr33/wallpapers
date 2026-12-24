@@ -154,7 +154,47 @@ fn concurrent_worker_lock_does_not_clobber_schedule() {
     assert_eq!(after, initial_ticket);
     assert!(!calls.exists());
     assert!(!state.join("last-error.txt").exists());
+    let invoke = |flag: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wallpapers"));
+        cmd.arg(flag)
+            .env_clear()
+            .env("PATH", home)
+            .env("HOME", home)
+            .env("XDG_DATA_HOME", &data)
+            .env("TZ", "UTC");
+        cmd
+    };
+    for flag in ["--previous", "--next"] {
+        let output = invoke(flag).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("already running"));
+    }
+    assert!(!state.join("display-v2.json").exists());
+    // A real timer that fires during a failed manual change still has to
+    // rearm. A future ticket is sufficient to exercise that code path.
+    let revision = fs::metadata(state.join("daily.json"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    fs::write(
+        state.join("service-v2.json"),
+        json!({"checked":today.timestamp(),
+        "sync_day":today.date_naive(),"revision":revision})
+        .to_string(),
+    )
+    .unwrap();
+    let mut wake = invoke("--wake").arg("424242").spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert!(wake.try_wait().unwrap().is_none());
     drop(lock_file);
+    assert!(wake.wait().unwrap().success());
+    let next: Value =
+        serde_json::from_slice(&fs::read(state.join("next-wake.json")).unwrap()).unwrap();
+    assert_ne!(initial_ticket["token"], next["token"]);
+    assert!(calls.exists());
 }
 
 #[test]
@@ -254,4 +294,86 @@ fn cli_version_help_licenses_and_xfce_wallpaper_adapter() {
     );
     let logged = fs::read_to_string(&xfconf_log).unwrap();
     assert!(logged.contains("/backdrop/screen0/monitorHDMI-0/workspace0/last-image"));
+}
+
+#[test]
+fn unavailable_proxy_still_rotates_locally_and_arms_retry() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path();
+    let state = home.join("data/BingWallpapers");
+    let pics = home.join("pictures");
+    fs::create_dir_all(&state).unwrap();
+    fs::create_dir_all(&pics).unwrap();
+    image::RgbImage::new(640, 360)
+        .save(pics.join("local.jpg"))
+        .unwrap();
+    for tool in ["systemctl", "systemd-run", "gsettings"] {
+        let path = home.join(tool);
+        fs::write(&path, "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let today = chrono::Utc::now().date_naive();
+    fs::write(
+        state.join("daily.json"),
+        json!({"Enabled":true,"Since":today,"Folder":pics,
+        "SetDesktop":true,"RotationMinutes":120,"Source":"Folder","Quality":"highest",
+        "Feeds":{"loc":true}})
+        .to_string(),
+    )
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wallpapers"))
+        .arg("--job")
+        .env_clear()
+        .env("PATH", home)
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CURRENT_DESKTOP", "GNOME")
+        .env("TZ", "UTC")
+        .env(
+            "HTTPS_PROXY",
+            format!("http://test:private-value@{endpoint}"),
+        )
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let mut contacted = false;
+    loop {
+        if let Ok((mut stream, _)) = listener.accept() {
+            use std::io::{Read, Write};
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut buf = [0; 512];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(buf[..n].starts_with(b"CONNECT tile.loc.gov:443"));
+            contacted = true;
+            let _ = stream.write_all(b"HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n");
+        }
+        if let Some(exit) = child.try_wait().unwrap() {
+            assert!(exit.success());
+            break;
+        }
+        if start.elapsed().as_secs() > 25 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Worker did not exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(contacted);
+    let read =
+        |name: &str| serde_json::from_slice::<Value>(&fs::read(state.join(name)).unwrap()).unwrap();
+    let status = read("service-v2.json");
+    assert_eq!(status["retry_sync"], true);
+    assert_eq!(status["display"], "Showing local.jpg");
+    let next = read("next-wake.json");
+    assert!(next["at"].as_i64().unwrap() <= status["checked"].as_i64().unwrap() + 3600);
+    assert!(!state.join("task.pid").exists());
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("picture-uri") && calls.contains("--wake"));
+    assert!(!format!("{calls}{status}{next}").contains("private-value"));
 }

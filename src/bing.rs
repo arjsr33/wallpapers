@@ -93,38 +93,35 @@ pub fn matches_size(q: &str, (w, h): (u32, u32)) -> bool {
         size => format!("{w}x{h}") == size,
     }
 }
-pub fn client() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .user_agent(USER_AGENT)
-        .timeout(Timeout::from_secs(25))
-        .timeout_connect(Timeout::from_secs(8))
-        .max_idle_connections(4)
-        .max_idle_connections_per_host(2)
-        .redirects(5)
-        .build()
+pub fn client() -> crate::net::Client {
+    crate::net::Client::new()
 }
 
 pub fn get_retry(
-    http: &ureq::Agent,
+    http: &crate::net::Client,
     url: &str,
     timeout: Timeout,
     headers: &[(&str, &str)],
 ) -> Result<ureq::Response> {
     ensure!(url.starts_with("https://"), "Only HTTPS URLs are supported");
+    let mut target = url::Url::parse(url)?;
+    let mut redirects = 0;
     let mut attempt = 0u32;
     loop {
-        let mut req = http.get(url).timeout(timeout);
+        let mut req = http.get(&target)?.timeout(timeout);
         for &(k, v) in headers {
             req = req.set(k, v);
         }
         match req.call() {
-            Ok(resp) => {
-                ensure!(
-                    resp.get_url().starts_with("https://"),
-                    "Blocked redirect away from HTTPS"
-                );
-                return Ok(resp);
+            Ok(resp) if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) => {
+                ensure!(redirects < 5, "Too many redirects");
+                let next = resp
+                    .header("Location")
+                    .context("Redirect without a location")?;
+                target = target.join(next)?;
+                redirects += 1;
             }
+            Ok(resp) => return Ok(resp),
             Err(ureq::Error::Status(code, resp)) => {
                 let retryable = matches!(code, 429 | 500 | 502 | 503 | 504);
                 if retryable && attempt < 2 {
@@ -334,7 +331,7 @@ fn convert(e: Entry, region: &str, include: bool) -> Option<Photo> {
     })
 }
 fn market(
-    http: &ureq::Agent,
+    http: &crate::net::Client,
     m: &str,
     target: Option<Date>,
     days: usize,
@@ -454,7 +451,7 @@ impl Collection {
     }
 }
 pub fn catalog(
-    http: &ureq::Agent,
+    http: &crate::net::Client,
     day: Option<Date>,
     days: usize,
     filter: &str,
@@ -512,27 +509,62 @@ pub fn catalog(
     result.photos.sort_by_key(|p| std::cmp::Reverse(p.day));
     Ok(result)
 }
-fn image_header(r: impl Read) -> Option<(u32, u32)> {
-    let mut b = Vec::with_capacity(8192);
-    r.take(65536).read_to_end(&mut b).ok()?;
-    image::ImageReader::new(std::io::Cursor::new(b))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()
+fn image_header(mut r: impl Read) -> Option<(u32, u32)> {
+    // A JPEG may store tens of KiB of EXIF or ICC data before its SOF.
+    // Extend the read only when the initial prefix did not contain the size.
+    let mut bytes = Vec::with_capacity(8192);
+    for limit in [65536usize, 524288] {
+        r.by_ref()
+            .take((limit - bytes.len()) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if let Ok(size) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+        {
+            return Some(size);
+        }
+        if bytes.len() < limit {
+            break;
+        }
+    }
+    None
 }
-pub fn probe(http: &ureq::Agent, src: &str) -> Option<(u32, u32)> {
+
+#[cfg(test)]
+#[test]
+fn jpeg_header_beyond_first_range() {
+    let mut image = vec![];
+    image::codecs::jpeg::JpegEncoder::new(&mut image)
+        .encode_image(&image::RgbImage::new(480, 320))
+        .unwrap();
+    let mut prefix = vec![0xff, 0xd8];
+    for _ in 0..2 {
+        prefix.extend([0xff, 0xfe, 0x9c, 0x42]);
+        prefix.extend(std::iter::repeat_n(b'x', 40000));
+    }
+    prefix.extend(&image[2..]);
+    assert_eq!(image_header(&prefix[..]), Some((480, 320)));
+    assert_eq!(image_header(&prefix[..65536]), None);
+}
+
+pub fn probe(http: &crate::net::Client, src: &str) -> Option<(u32, u32)> {
+    probe_result(http, src).ok()
+}
+pub(crate) fn probe_result(http: &crate::net::Client, src: &str) -> Result<(u32, u32)> {
+    let range = if src.starts_with("https://tile.loc.gov/storage-services/") {
+        "bytes=0-524287"
+    } else {
+        "bytes=0-65535"
+    };
     let response = get_retry(
         http,
         src,
         Timeout::from_secs(8),
-        &[
-            ("Accept", "image/jpeg,image/png"),
-            ("Range", "bytes=0-65535"),
-        ],
-    )
-    .ok()?;
-    image_header(response.into_reader())
+        &[("Accept", "image/jpeg,image/png"), ("Range", range)],
+    )?;
+    image_header(response.into_reader()).context("No usable image header")
 }
 pub fn verified(path: &Path, q: &str) -> Option<(u32, u32)> {
     verify_format(path, q, false)
@@ -575,7 +607,7 @@ pub struct SizeReport {
     pub excluded_4k: Vec<(String, String)>,
 }
 
-pub fn analyze_sizes(http: &ureq::Agent, photos: &[Photo]) -> SizeReport {
+pub fn analyze_sizes(http: &crate::net::Client, photos: &[Photo]) -> SizeReport {
     let mut report = SizeReport {
         options: vec!["highest".to_owned()],
         total: photos.len(),
@@ -669,11 +701,11 @@ pub fn analyze_sizes(http: &ureq::Agent, photos: &[Photo]) -> SizeReport {
 }
 
 #[allow(dead_code)]
-pub fn sizes(http: &ureq::Agent, photos: &[Photo]) -> Vec<String> {
+pub fn sizes(http: &crate::net::Client, photos: &[Photo]) -> Vec<String> {
     analyze_sizes(http, photos).options
 }
 
-pub fn preview_bytes(http: &ureq::Agent, p: &Photo) -> Result<Vec<u8>> {
+pub fn preview_bytes(http: &crate::net::Client, p: &Photo) -> Result<Vec<u8>> {
     let sources: Vec<_> = if p.provider == Provider::Bing {
         let mut s = Vec::with_capacity(4);
         for a in p.assets.iter().take(2) {
@@ -728,6 +760,10 @@ pub fn preview_bytes(http: &ureq::Agent, p: &Photo) -> Result<Vec<u8>> {
 }
 
 pub fn decode_scaled(bytes: &[u8], max_w: u32, max_h: u32) -> Result<image::RgbaImage> {
+    ensure!(
+        bytes.len() as u64 <= MAX_PREVIEW_BYTES,
+        "Preview file too large"
+    );
     let dims = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()?
         .into_dimensions()?;
@@ -735,12 +771,15 @@ pub fn decode_scaled(bytes: &[u8], max_w: u32, max_h: u32) -> Result<image::Rgba
         u64::from(dims.0) * u64::from(dims.1) <= 5_000_000,
         "Preview image too large"
     );
-    let img = image::load_from_memory(bytes)?;
+    let img = match crate::imaging::scaled_jpeg(bytes, max_w, max_h, false) {
+        Ok((image, _)) => image,
+        Err(_) => image::load_from_memory(bytes)?,
+    };
     Ok(img.thumbnail(max_w, max_h).into_rgba8())
 }
 
 #[allow(dead_code)]
-pub fn preview(http: &ureq::Agent, p: &Photo) -> Result<image::RgbaImage> {
+pub fn preview(http: &crate::net::Client, p: &Photo) -> Result<image::RgbaImage> {
     let bytes = preview_bytes(http, p)?;
     decode_scaled(&bytes, 960, 540)
 }
@@ -758,7 +797,12 @@ pub struct Saved {
     pub new: bool,
 }
 impl Save<'_> {
-    pub fn run(&self, http: &ureq::Agent, p: &Photo, active: &dyn Fn() -> bool) -> Result<Saved> {
+    pub fn run(
+        &self,
+        http: &crate::net::Client,
+        p: &Photo,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Saved> {
         ensure!(quality_ok(self.quality), "Unsupported size");
         fs::create_dir_all(self.folder)?;
         let direct = p.provider != Provider::Bing;

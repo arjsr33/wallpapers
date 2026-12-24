@@ -88,15 +88,7 @@ pub fn next_local(p: &Plan, s: &worker::Status) -> i64 {
 
 // This lock is held only while changing the alarm, never during network I/O.
 pub fn guard() -> Result<fs::File> {
-    fs::create_dir_all(root())?;
-    let f = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root().join("schedule.lock"))?;
-    f.lock()?;
-    Ok(f)
+    wait_lock("schedule.lock")
 }
 
 pub fn arm(at: i64) -> Result<()> {

@@ -63,7 +63,7 @@ pub fn put(name: &str, data: &impl Serialize) -> Result<()> {
     temp.persist(dir.join(name))?;
     Ok(())
 }
-pub fn try_lock(name: &str) -> Result<Option<fs::File>> {
+fn lock_file(name: &str) -> Result<fs::File> {
     fs::create_dir_all(root())?;
     let f = fs::OpenOptions::new()
         .read(true)
@@ -71,6 +71,15 @@ pub fn try_lock(name: &str) -> Result<Option<fs::File>> {
         .create(true)
         .truncate(false)
         .open(root().join(name))?;
+    Ok(f)
+}
+pub fn wait_lock(name: &str) -> Result<fs::File> {
+    let f = lock_file(name)?;
+    f.lock()?;
+    Ok(f)
+}
+pub fn try_lock(name: &str) -> Result<Option<fs::File>> {
+    let f = lock_file(name)?;
     match f.try_lock() {
         Ok(()) => Ok(Some(f)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),

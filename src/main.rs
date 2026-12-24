@@ -1,7 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod bing;
 mod config;
+mod imaging;
 mod library;
+mod net;
 mod platform;
 mod providers;
 mod schedule;

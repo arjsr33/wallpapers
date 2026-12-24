@@ -5,33 +5,10 @@ use super::{
 use crate::{library, platform, providers::Provider};
 use egui::*;
 
-// Baseline JPEGs can be downsampled in the inverse DCT before allocating
-// RGB pixels. Avoid full-sized 4K/8K buffers for ordinary camera photos.
-fn scaled_jpeg(path: &std::path::Path) -> anyhow::Result<(image::DynamicImage, (u32, u32))> {
-    use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
-    let mut decoder = Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
-    decoder.read_info()?;
-    let info = decoder
-        .info()
-        .ok_or_else(|| anyhow::anyhow!("Missing JPEG dimensions"))?;
-    let dims = (u32::from(info.width), u32::from(info.height));
-    anyhow::ensure!(
-        info.coding_process == CodingProcess::DctSequential
-            && info.pixel_format == PixelFormat::RGB24
-            && u64::from(dims.0) * u64::from(dims.1) <= 64_000_000,
-        "Use the standard decoder"
-    );
-    let (w, h) = decoder.scale(800, 520)?;
-    decoder.set_max_decoding_buffer_size(8 * 1024 * 1024);
-    let rgb = image::RgbImage::from_raw(w.into(), h.into(), decoder.decode()?)
-        .ok_or_else(|| anyhow::anyhow!("Invalid JPEG data"))?;
-    Ok((rgb.into(), dims))
-}
-
 pub(super) fn local_preview(
     path: &std::path::Path,
 ) -> anyhow::Result<(image::RgbaImage, (u32, u32))> {
-    let (img, dims) = match scaled_jpeg(path) {
+    let (img, dims) = match crate::imaging::jpeg_file(path, 800, 520, false) {
         Ok(scaled) => scaled,
         Err(_) => {
             let img = platform::decode(path)?;
@@ -48,7 +25,7 @@ fn jpeg_preview_limits_pixels_preserves_dimensions_and_falls_back_for_png() {
     let temp = tempfile::tempdir().unwrap();
     let jpg = temp.path().join("picture.jpg");
     image::RgbImage::new(1920, 1080).save(&jpg).unwrap();
-    let (intermediate, dims) = scaled_jpeg(&jpg).unwrap();
+    let (intermediate, dims) = crate::imaging::jpeg_file(&jpg, 800, 520, false).unwrap();
     assert_eq!(dims, (1920, 1080));
     assert!(intermediate.width() < dims.0);
     let (thumb, original) = local_preview(&jpg).unwrap();
@@ -255,7 +232,8 @@ impl App {
                         if ui.button("Set wallpaper").clicked() {
                             let target = file.clone();
                             self.task("Updating desktop…", move || {
-                                platform::apply(&[target])?;
+                                let _lease = crate::config::lock("job.lock")?;
+                            platform::apply(&[target])?;
                                 Ok(Event::Message("Wallpaper set".into()))
                             });
                         }

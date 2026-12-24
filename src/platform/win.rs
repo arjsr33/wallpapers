@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     ffi::OsStr,
-    os::windows::ffi::OsStrExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     ptr::{null, null_mut},
 };
 use windows::{
@@ -12,7 +12,7 @@ use windows::{
         },
         UI::Shell::{DesktopWallpaper, IDesktopWallpaper},
     },
-    core::PCWSTR,
+    core::{Interface, PCWSTR, PWSTR},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -88,29 +88,49 @@ impl Drop for Apartment {
         unsafe { CoUninitialize() }
     }
 }
-pub fn pick(_: &Path) -> Result<Option<PathBuf>> {
-    let _com = Apartment::new()?;
-    let title = wide("Choose wallpaper folder");
-    let mut text = [0u16; 260];
-    let info = BROWSEINFOW {
-        lpszTitle: title.as_ptr(),
-        pszDisplayName: text.as_mut_ptr(),
-        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
-        ..Default::default()
-    };
-    unsafe {
-        let ptr = SHBrowseForFolderW(&info);
-        if ptr.is_null() {
-            return Ok(None);
-        }
-        let ok = SHGetPathFromIDListW(ptr, text.as_mut_ptr());
-        CoTaskMemFree(Some(ptr.cast()));
-        ensure!(ok != 0, "Choose a local folder");
+struct ShellString(PWSTR);
+impl Drop for ShellString {
+    fn drop(&mut self) {
+        unsafe { CoTaskMemFree(Some(self.0.0.cast())) }
     }
-    Ok(Some(
-        String::from_utf16_lossy(&text[..text.iter().position(|&x| x == 0).unwrap_or(text.len())])
-            .into(),
-    ))
+}
+
+pub fn pick(start: &Path) -> Result<Option<PathBuf>> {
+    use windows::Win32::{Foundation::ERROR_CANCELLED, UI::Shell as shell};
+    let _com = Apartment::new()?;
+    unsafe {
+        let dialog: shell::IFileOpenDialog =
+            CoCreateInstance(&shell::FileOpenDialog, None, CLSCTX_ALL)?;
+        dialog.SetTitle(windows::core::w!("Choose wallpaper folder"))?;
+        dialog.SetOptions(
+            dialog.GetOptions()?
+                | shell::FOS_PICKFOLDERS
+                | shell::FOS_FORCEFILESYSTEM
+                | shell::FOS_PATHMUSTEXIST,
+        )?;
+        if start.is_absolute()
+            && let Ok(folder) = shell::SHCreateItemFromParsingName::<_, _, shell::IShellItem>(
+                PCWSTR(wide(start).as_ptr()),
+                None,
+            )
+        {
+            // A removed / offline initial directory must not block browsing.
+            let _ = dialog.SetFolder(&folder);
+        }
+        if let Err(e) = dialog.Show(None) {
+            if e.code() == ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(e.into());
+        }
+        let path = ShellString(
+            dialog
+                .GetResult()?
+                .GetDisplayName(shell::SIGDN_FILESYSPATH)?,
+        );
+        ensure!(!path.0.is_null(), "Choose a filesystem folder");
+        Ok(Some(std::ffi::OsString::from_wide(path.0.as_wide()).into()))
+    }
 }
 pub fn battery() -> bool {
     unsafe {
@@ -163,7 +183,7 @@ pub fn screens() -> Result<Vec<Screen>> {
         count as usize
     ])
 }
-pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
+pub fn set_desktop(paths: &[PathBuf], _screens: &[Screen]) -> Result<()> {
     if paths.len() == 1 {
         let mut path = wide(&paths[0]);
         ensure!(
@@ -182,13 +202,34 @@ pub fn set_desktop(paths: &[PathBuf]) -> Result<()> {
     let _com = Apartment::new()?;
     unsafe {
         let api: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+        let mut active = 0;
+        let mut failures = Vec::new();
         for i in 0..api.GetMonitorDevicePathCount()? {
-            let id = api.GetMonitorDevicePathAt(i)?;
-            let path = wide(&paths[i as usize % paths.len()]);
-            let res = api.SetWallpaper(PCWSTR(id.0), PCWSTR(path.as_ptr()));
-            CoTaskMemFree(Some(id.0.cast()));
-            res?;
+            let mut apply = || -> Result<()> {
+                let id = ShellString(api.GetMonitorDevicePathAt(i)?);
+                ensure!(!id.0.is_null(), "Missing monitor ID");
+                let monitor = PCWSTR(id.0.0);
+                let mut rect = windows::Win32::Foundation::RECT::default();
+                // The generated wrapper erases S_FALSE (detached output).
+                let status = (api.vtable().GetMonitorRECT)(api.as_raw(), monitor, &mut rect);
+                status.ok()?;
+                if status == windows::Win32::Foundation::S_FALSE
+                    || rect.right <= rect.left
+                    || rect.bottom <= rect.top
+                {
+                    return Ok(());
+                }
+                let path = wide(&paths[active % paths.len()]);
+                active += 1;
+                api.SetWallpaper(monitor, PCWSTR(path.as_ptr()))?;
+                Ok(())
+            };
+            if let Err(e) = apply() {
+                failures.push(format!("Monitor {} · {e}", i + 1));
+            }
         }
+        ensure!(failures.is_empty(), "{}", failures.join(", "));
+        ensure!(active > 0, "No active monitors found");
     }
     Ok(())
 }
@@ -202,8 +243,14 @@ unsafe extern "system" fn event(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
                 }
                 WM_RBUTTONUP | WM_LBUTTONUP => {
                     let menu = CreatePopupMenu();
+                    if menu.is_null() {
+                        return 0;
+                    }
                     for (i, (label, _)) in TRAY_MENU.iter().enumerate() {
-                        AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr());
+                        if AppendMenuW(menu, MF_STRING, i + 1, wide(label).as_ptr()) == 0 {
+                            DestroyMenu(menu);
+                            return 0;
+                        }
                     }
                     let mut pos = POINT::default();
                     GetCursorPos(&mut pos);
@@ -266,7 +313,10 @@ pub fn tray() -> Result<()> {
             lpfnWndProc: Some(event),
             ..Default::default()
         };
-        RegisterClassW(&wc);
+        ensure!(
+            RegisterClassW(&wc) != 0,
+            "Cannot register tray window class"
+        );
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -281,7 +331,10 @@ pub fn tray() -> Result<()> {
             instance,
             null(),
         );
-        ensure!(!hwnd.is_null(), "Cannot create tray window");
+        if hwnd.is_null() {
+            UnregisterClassW(class.as_ptr(), instance);
+            anyhow::bail!("Cannot create tray window");
+        }
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,

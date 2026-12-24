@@ -101,7 +101,7 @@ pub fn background() -> Result<()> {
     if p.tray {
         start_tray()?;
     }
-    job()
+    scheduled(None, schedule::pending().is_none_or(|w| w.at <= now()))
 }
 pub fn start_tray() -> Result<()> {
     if platform::worker_ram("tray.pid").is_none() {
@@ -113,7 +113,7 @@ pub fn wake(token: u64) -> Result<()> {
     if !schedule::pending().is_some_and(|w| w.token == token) {
         return Ok(());
     }
-    scheduled(Some(token))
+    scheduled(Some(token), true)
 }
 pub fn tray() -> Result<()> {
     ensure!(Plan::load().is_some_and(|p| p.tray), "Tray is off");
@@ -124,18 +124,24 @@ pub fn tray() -> Result<()> {
     platform::tray()
 }
 pub fn job() -> Result<()> {
-    scheduled(None)
+    scheduled(None, false)
 }
 
-enum RunOutcome {
-    Done,
-    Busy,
-}
-
-fn scheduled(token: Option<u64>) -> Result<()> {
+fn scheduled(token: Option<u64>, wait: bool) -> Result<()> {
     if Plan::load().is_none() || paused() {
         return Ok(());
     }
+    // Take locks in job -> schedule order. A consumed alarm must wait even
+    // for a failed manual change, then revalidate its token. A redundant
+    // launch with an outstanding future alarm can exit immediately.
+    let _lease = if !wait {
+        let Some(file) = try_lock("job.lock")? else {
+            return Ok(());
+        };
+        file
+    } else {
+        wait_lock("job.lock")?
+    };
     let (p, ticket, revision) = {
         let _guard = schedule::guard()?;
         let Some(p) = Plan::load() else { return Ok(()) };
@@ -151,11 +157,7 @@ fn scheduled(token: Option<u64>) -> Result<()> {
             && Plan::load().as_ref() == Some(&p)
     };
     let result = run_once(&p, revision, &active);
-    if matches!(result, Ok(RunOutcome::Busy)) {
-        // Another worker holds job.lock and will arm the next schedule when done.
-        return Ok(());
-    }
-    // Recheck after network I/O. A save, manual step or pause may have
+    // Recheck after network I/O. A save or pause may have
     // installed a newer alarm while this job was running.
     let _guard = schedule::guard()?;
     if active() && schedule::pending() == ticket {
@@ -168,15 +170,12 @@ fn scheduled(token: Option<u64>) -> Result<()> {
             return Err(e);
         }
     }
-    result.map(|_| ())
+    result
 }
-fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<RunOutcome> {
-    let Some(_lease) = try_lock("job.lock")? else {
-        return Ok(RunOutcome::Busy);
-    };
+fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<()> {
     let _pid = Marker::create("task.pid")?;
     if !current() {
-        return Ok(RunOutcome::Done);
+        return Ok(());
     }
     let mut s = status();
     let t = now();
@@ -187,7 +186,7 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<RunO
         put("service-v2.json", &s)?;
     }
     if battery || !run_due(p, &s, hour, t) {
-        return Ok(RunOutcome::Done);
+        return Ok(());
     }
     let active = || current() && (!p.battery || !platform::battery());
     let current_phase = phase(p, hour);
@@ -212,7 +211,7 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<RunO
         s.sync_day = sync_day;
     }
     if !active() {
-        return Ok(RunOutcome::Done);
+        return Ok(());
     }
     if p.set_desktop && (s.phase != current_phase || s.due <= t || changed || refresh) {
         let prior: Cursor = get("display-v2.json");
@@ -251,7 +250,7 @@ fn run_once(p: &Plan, revision: u128, current: &dyn Fn() -> bool) -> Result<RunO
     if p.auto_update && active() && now() - get::<update::Update>("update.json").checked >= 86400 {
         update::run()?;
     }
-    Ok(RunOutcome::Done)
+    Ok(())
 }
 // Today's list changes only when another region is downloaded.
 // Local collections can also be changed by other programs between jobs.
@@ -282,7 +281,11 @@ fn file_name(path: &std::path::Path) -> String {
         .into_owned()
 }
 pub fn step(direction: i32) -> Result<PathBuf> {
+    let _lease = lock("job.lock")?;
     if let Some(p) = Plan::load().filter(|p| p.set_desktop) {
+        let revision = stamp(&root().join("daily.json"));
+        let current =
+            || stamp(&root().join("daily.json")) == revision && Plan::load().as_ref() == Some(&p);
         let h = Local::now().hour();
         let source = p.source_at(h);
         let ledger = if source == Source::Today {
@@ -291,13 +294,13 @@ pub fn step(direction: i32) -> Result<PathBuf> {
             Ledger::default()
         };
         if let Some(file) =
-            library::rotate(&p, &ledger, direction, &phase(&p, h), source, &|| true)?
+            library::rotate(&p, &ledger, direction, &phase(&p, h), source, &current)?
         {
             let mut s = status();
             s.display = format!("Showing {}", file_name(&file));
             s.due = next_rotation(&p, h, &ledger, &Picks::load(), now(), now())?;
             let _guard = schedule::guard()?;
-            if Plan::load().as_ref() == Some(&p) {
+            if current() {
                 put("service-v2.json", &s)?;
                 if !paused() {
                     schedule::arm(schedule::next_local(&p, &s))?;

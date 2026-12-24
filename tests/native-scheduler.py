@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,24 @@ with tempfile.TemporaryDirectory() as profile:
             assert successor != second and registered(successor)
             print("Real systemd callback fired and rearmed", flush=True)
             second = successor
+        # A bound, non-listening local port refuses CONNECT immediately.
+        # Discard inherited proxy configuration in this child environment.
+        for key in list(env):
+            if key.lower() in {"https_proxy","http_proxy","all_proxy","no_proxy"}:
+                del env[key]
+        with socket.socket() as refused:
+            refused.bind(("127.0.0.1",0))
+            env["HTTPS_PROXY"] = f"http://127.0.0.1:{refused.getsockname()[1]}"
+            plan.write_text(json.dumps(dict(Enabled=True, Folder=profile, Since=day,
+                                            Quality="highest", Feeds={"loc": True})))
+            (state / "service-v2.json").unlink(missing_ok=True)
+            run("--job")
+            report = json.loads((state / "service-v2.json").read_text())
+            assert report["retry_sync"] and not list(home.glob("*.jpg")), report
+            successor = json.loads(ticket.read_text())
+            second = successor["token"]
+            assert registered(second) and successor["at"] <= report["checked"] + 3600
+            print("Offline download armed a retry and exited", flush=True)
     finally:
         run("--disable")
     assert not ticket.exists() and not plan.exists() and not registered(second)

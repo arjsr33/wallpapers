@@ -8,6 +8,8 @@ use std::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod outputs;
+#[cfg(target_os = "linux")]
 pub use linux::*;
 #[cfg(windows)]
 mod win;
@@ -72,8 +74,10 @@ pub const TRAY_MENU: [(&str, &str); 5] = [
 ];
 
 #[cfg_attr(windows, allow(dead_code))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Screen {
+    #[cfg(target_os = "linux")]
+    pub connector: Option<String>,
     pub x: i32,
     pub y: i32,
     pub width: u32,
@@ -108,13 +112,16 @@ fn stage(file: &Path, index: usize) -> Result<PathBuf> {
     Ok(dest)
 }
 pub fn apply(paths: &[PathBuf]) -> Result<()> {
+    apply_on(paths, &[])
+}
+pub fn apply_on(paths: &[PathBuf], screens: &[Screen]) -> Result<()> {
     ensure!(!paths.is_empty(), "No wallpaper selected");
     let staged = paths
         .iter()
         .enumerate()
         .map(|(i, p)| stage(p, i))
         .collect::<Result<Vec<_>>>()?;
-    set_desktop(&staged)
+    set_desktop(&staged, screens)
 }
 pub fn ram(pid: u32) -> Option<(u64, u64)> {
     memory(pid)

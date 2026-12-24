@@ -16,7 +16,7 @@ pub(super) struct SessionCache {
     met_objects: Option<Vec<u64>>,
 }
 
-fn json(http: &ureq::Agent, url: &str) -> Result<Value> {
+fn json(http: &crate::net::Client, url: &str) -> Result<Value> {
     Ok(serde_json::from_str(&get(http, url)?)?)
 }
 fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str> {
@@ -65,13 +65,13 @@ static COMMONS: Mutex<()> = Mutex::new(());
 static OPENVERSE: Mutex<()> = Mutex::new(());
 static PICKS_LOCK: Mutex<()> = Mutex::new(());
 
-fn query(http: &ureq::Agent, site: &str, params: &[(&str, &str)]) -> Result<Value> {
+fn query(http: &crate::net::Client, site: &str, params: &[(&str, &str)]) -> Result<Value> {
     let _guard = COMMONS.lock().unwrap_or_else(|e| e.into_inner());
     let mut url = url::Url::parse(site)?;
     url.query_pairs_mut().extend_pairs(params);
     json(http, url.as_str())
 }
-fn commons_details(http: &ureq::Agent, kind: &str, key: &str) -> Result<Value> {
+fn commons_details(http: &crate::net::Client, kind: &str, key: &str) -> Result<Value> {
     query(
         http,
         "https://commons.wikimedia.org/w/api.php",
@@ -131,7 +131,12 @@ fn commons_picture(row: &Value, p: Provider, day: Date) -> Result<Photo> {
         Some((width, height)),
     )
 }
-fn named_commons(http: &ureq::Agent, p: Provider, day: Date, name: &str) -> Result<Option<Photo>> {
+fn named_commons(
+    http: &crate::net::Client,
+    p: Provider,
+    day: Date,
+    name: &str,
+) -> Result<Option<Photo>> {
     if !file_ok(name) || name.contains('|') {
         return Ok(None);
     }
@@ -145,7 +150,7 @@ fn named_commons(http: &ureq::Agent, p: Provider, day: Date, name: &str) -> Resu
     }
     Ok(commons_picture(row, p, day).ok())
 }
-fn wikipedia(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
+fn wikipedia(http: &crate::net::Client, day: Date) -> Result<Option<Photo>> {
     let template = format!("Template:POTD/{day}");
     let result = query(
         http,
@@ -175,7 +180,7 @@ fn wikipedia(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
     };
     named_commons(http, Provider::Wikipedia, day, &format!("File:{name}"))
 }
-fn openart(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
+fn openart(http: &crate::net::Client, day: Date) -> Result<Option<Photo>> {
     let calendar = format!("https://openartarchive.com/werk-des-tages/?tag={day}");
     let html = match get(http, &calendar) {
         Ok(h) => h,
@@ -318,7 +323,7 @@ fn search_ids(data: &Value, term: &str) -> Vec<u64> {
     }
     ids
 }
-fn openverse_search(http: &ureq::Agent, url: &str) -> Option<Value> {
+fn openverse_search(http: &crate::net::Client, url: &str) -> Option<Value> {
     // Anonymous searches share a quota. Serialize across channels, respect 429
     // across date ranges and future launches, and fall back to the reserve list.
     let _guard = OPENVERSE.lock().unwrap_or_else(|e| e.into_inner());
@@ -342,7 +347,7 @@ fn openverse_search(http: &ureq::Agent, url: &str) -> Option<Value> {
         }
     }
 }
-fn openverse(http: &ureq::Agent, p: Provider, day: Date) -> Result<Option<Photo>> {
+fn openverse(http: &crate::net::Client, p: Provider, day: Date) -> Result<Option<Photo>> {
     let (terms, reserve): (&[&str], &[u64]) = match p {
         Provider::OvNature => (
             &[
@@ -526,7 +531,7 @@ fn cleveland_record(day: Date, item: &Value) -> Result<Photo> {
         )),
     )
 }
-fn met(http: &ureq::Agent, day: Date, session: &mut SessionCache) -> Result<Option<Photo>> {
+fn met(http: &crate::net::Client, day: Date, session: &mut SessionCache) -> Result<Option<Photo>> {
     let fetch_one = |id: u64| {
         json(
             http,
@@ -572,7 +577,7 @@ fn met(http: &ureq::Agent, day: Date, session: &mut SessionCache) -> Result<Opti
     bail!("No open-access museum image available")
 }
 
-fn cleveland(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
+fn cleveland(http: &crate::net::Client, day: Date) -> Result<Option<Photo>> {
     let fetch_one = |id: u64| {
         json(
             http,
@@ -683,6 +688,40 @@ fn library(day: Date) -> Result<Photo> {
     )
 }
 
+fn library_available(http: &crate::net::Client, day: Date) -> Result<Option<Photo>> {
+    let mut item = library(day)?;
+    let id = STREETS[position(day, STREETS.len())].0;
+    // Some catalog records have only a digitized viewing copy. Keep the
+    // same record, title and attribution and advertise its true dimensions.
+    let view = format!(
+        "https://tile.loc.gov/storage-services/service/pnp/highsm/{}/{id}v.jpg",
+        id / 100 * 100
+    );
+    let missing = |error: &anyhow::Error| {
+        matches!(
+            error.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::Status(404 | 410, _))
+        )
+    };
+    let dims = match crate::bing::probe_result(http, &item.assets[0]) {
+        Ok(dims) => {
+            item.assets.push(view);
+            dims
+        }
+        Err(err) if missing(&err) => match crate::bing::probe_result(http, &view) {
+            Ok(dims) => {
+                item.assets = vec![view.clone(), view];
+                dims
+            }
+            Err(error) if missing(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        },
+        Err(err) => return Err(err),
+    };
+    item.dimensions = Some(dims);
+    Ok(Some(item))
+}
+
 fn wildlife_photo(day: Date, entry: &Value) -> Option<Photo> {
     let selected = entry["photos"].as_array()?.iter().find(|pic| {
         let size = &pic["original_dimensions"];
@@ -740,7 +779,11 @@ fn wildlife_photo(day: Date, entry: &Value) -> Option<Photo> {
     )
     .ok()
 }
-fn wildlife(http: &ureq::Agent, day: Date, session: &mut SessionCache) -> Result<Option<Photo>> {
+fn wildlife(
+    http: &crate::net::Client,
+    day: Date,
+    session: &mut SessionCache,
+) -> Result<Option<Photo>> {
     // Use a completed month to avoid depending on observations made today.
     let end = day
         .with_day(1)
@@ -791,7 +834,7 @@ fn wildlife(http: &ureq::Agent, day: Date, session: &mut SessionCache) -> Result
 }
 
 pub(super) fn daily(
-    http: &ureq::Agent,
+    http: &crate::net::Client,
     day: Date,
     p: Provider,
     session: &mut SessionCache,
@@ -801,7 +844,7 @@ pub(super) fn daily(
         Provider::OpenArt => openart(http, day),
         Provider::OvNature | Provider::OvWildlife | Provider::OvCities => openverse(http, p, day),
         Provider::Inaturalist => wildlife(http, day, session),
-        Provider::Library => library(day).map(Some),
+        Provider::Library => library_available(http, day),
         Provider::Met => met(http, day, session),
         Provider::Cleveland => cleveland(http, day),
         _ => unreachable!(),

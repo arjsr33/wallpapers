@@ -163,7 +163,7 @@ impl Feeds {
     }
 }
 
-pub(crate) fn get(http: &ureq::Agent, url: &str) -> Result<String> {
+pub(crate) fn get(http: &crate::net::Client, url: &str) -> Result<String> {
     let res = bing::get_retry(http, url, Timeout::from_secs(15), &[])?;
     let mut data = String::new();
     res.into_reader()
@@ -238,7 +238,7 @@ fn wikimedia_json(day: Date, body: &str) -> Result<Option<Photo>> {
         assets: vec![src, thumb],
     }))
 }
-fn wikimedia(http: &ureq::Agent, day: Date) -> Result<Option<Photo>> {
+fn wikimedia(http: &crate::net::Client, day: Date) -> Result<Option<Photo>> {
     let url = format!(
         "https://en.wikipedia.org/api/rest_v1/feed/featured/{}",
         day.format("%Y/%m/%d")
@@ -415,7 +415,11 @@ fn nasa_photo(
         assets: vec![src, thumb],
     }))
 }
-fn nasa_html_for_date(http: &ureq::Agent, day: Date, listing: &str) -> Result<Option<Photo>> {
+fn nasa_html_for_date(
+    http: &crate::net::Client,
+    day: Date,
+    listing: &str,
+) -> Result<Option<Photo>> {
     // The official feed includes the original even for interactive images.
     // For older dates, check the publication date on the redirected page.
     if let Ok(photo) = nasa_feed(day, listing) {
@@ -541,7 +545,7 @@ pub fn earth_check(day: Date, now: i64) -> i64 {
 }
 
 pub fn catalog(
-    http: &ureq::Agent,
+    http: &crate::net::Client,
     day: Option<Date>,
     days: usize,
     market: &str,
@@ -551,7 +555,7 @@ pub fn catalog(
     catalog_while(http, day, days, market, include, feeds, &|| true)
 }
 pub fn catalog_while(
-    http: &ureq::Agent,
+    http: &crate::net::Client,
     day: Option<Date>,
     days: usize,
     market: &str,

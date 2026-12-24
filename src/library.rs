@@ -508,11 +508,12 @@ pub fn rotate(
         start = 1;
     }
     let mut selected = vec![];
-    let displays = if p.different {
-        crate::platform::screens()?.len().max(1)
+    let screens = if p.different {
+        crate::platform::screens()?
     } else {
-        1
+        vec![]
     };
+    let displays = screens.len().max(1);
     for offset in 0..len {
         let file = &items[(start + offset) % len];
         if fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
@@ -529,7 +530,7 @@ pub fn rotate(
     drop(items);
     ensure!(!selected.is_empty(), "No readable images in this rotation");
     ensure!(active(), "Rotation stopped");
-    crate::platform::apply(&selected)?;
+    crate::platform::apply_on(&selected, &screens)?;
     cursor.current = selected[0].clone();
     cursor.time = now();
     cursor.phase = phase.into();

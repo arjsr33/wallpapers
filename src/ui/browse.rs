@@ -169,7 +169,7 @@ impl App {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
-                        self.busy.as_deref().unwrap_or(if self.preview_pending > 0 {
+                        self.busy.as_ref().map(super::Busy::label).unwrap_or(if self.preview_pending > 0 {
                             "Loading previews…"
                         } else if self.photos.is_empty() {
                             "No photos for this selection"
@@ -283,7 +283,7 @@ impl App {
                 });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.downloading {
+                if matches!(self.busy, Some(super::Busy::Download(_))) {
                     if ui.button("Cancel").clicked() {
                         self.stop.store(true, Ordering::Relaxed);
                     }
@@ -304,6 +304,7 @@ impl App {
                         let m = REGIONS[self.region].0;
                         let d = self.day;
                         self.task("Looking for the next wallpaper…", move || {
+                            let _lease = crate::config::lock("job.lock")?;
                             let (path, _) = library::next_photo(&prefs, m, d)?;
                             platform::apply(std::slice::from_ref(&path))?;
                             Ok(Event::Message(format!("Showing {}", path.display())))

@@ -1,4 +1,4 @@
-Wallpapers 2.3.0
+Wallpapers 2.3.1
 Third-party components and license notices
 
 ab_glyph 0.2.33  Apache-2.0  1

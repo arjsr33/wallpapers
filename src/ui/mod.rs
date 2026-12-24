@@ -29,11 +29,11 @@ use std::{
 use widgets::{Palette, apply_theme, note, palette, quality, texture};
 
 // Bound retained pixels and compressed bytes independently of download quality.
-const THUMB_MAX_W: u32 = 128;
-const THUMB_MAX_H: u32 = 84;
-const HERO_MAX_W: u32 = 840;
-const HERO_MAX_H: u32 = 480;
-const PREVIEW_CACHE_MAX_BYTES: usize = 1024 * 1024;
+const THUMB_MAX_W: u32 = 112;
+const THUMB_MAX_H: u32 = 74;
+const HERO_MAX_W: u32 = 704;
+const HERO_MAX_H: u32 = 400;
+const PREVIEW_CACHE_MAX_BYTES: usize = 512 * 1024;
 
 fn icon() -> image::RgbaImage {
     image::load_from_memory(include_bytes!("../../assets/App.png"))
@@ -53,7 +53,10 @@ pub fn open() -> Result<()> {
     }
     let img = icon();
     let settings = SoftwareBackendAppConfiguration::new()
-        .inner_size(Some(vec2(1060., 760.)))
+        // Render on demand into the window surface. Keeping an extra tiled
+        // canvas and cached primitives is costly for a mostly static picker.
+        .caching(false)
+        .inner_size(Some(vec2(960., 680.)))
         .min_inner_size(Some(vec2(850., 620.)))
         .app_id(Some("io.github.arjsr33.Wallpapers".into()))
         .icon(Some(Arc::new(IconData {
@@ -149,19 +152,31 @@ struct Workers {
     cleanup: Latest,
 }
 
+enum Busy {
+    Catalog,
+    Task(String),
+    Download(String),
+}
+impl Busy {
+    fn label(&self) -> &str {
+        match self {
+            Self::Catalog => "Checking photo sources…",
+            Self::Task(s) | Self::Download(s) => s,
+        }
+    }
+}
+
 struct App {
     jobs: Workers,
-    catalog_loading: bool,
     cleanup: Option<daily::Cleanup>,
     trace: Option<std::time::Instant>,
     pub(super) ctx: Context,
-    pub(super) http: ureq::Agent,
+    pub(super) http: crate::net::Client,
     logo: TextureHandle,
     tab: Page,
     rx: mpsc::Receiver<Result<Event>>,
     tx: mpsc::Sender<Result<Event>>,
-    pub(super) busy: Option<String>,
-    pub(super) downloading: bool,
+    busy: Option<Busy>,
     pub(super) message: String,
     pub(super) stop: Arc<AtomicBool>,
     pub(super) prefs: Preferences,
@@ -214,7 +229,6 @@ impl App {
             .into_rgba8();
         Self {
             jobs: Default::default(),
-            catalog_loading: false,
             cleanup: None,
             trace: std::env::var_os("WALLPAPERS_BENCH").map(|_| std::time::Instant::now()),
             logo: texture(&ctx, "logo", logo_img),
@@ -224,7 +238,6 @@ impl App {
             rx,
             tx,
             busy: None,
-            downloading: false,
             message: String::new(),
             stop: Default::default(),
             prefs,
@@ -274,7 +287,7 @@ impl App {
         if self.busy.is_some() {
             return;
         }
-        self.busy = Some(label.into());
+        self.busy = Some(Busy::Task(label.into()));
         self.message.clear();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -284,13 +297,12 @@ impl App {
         });
     }
     fn can_navigate(&self) -> bool {
-        !self.downloading && (self.busy.is_none() || self.catalog_loading)
+        matches!(self.busy, None | Some(Busy::Catalog))
     }
     pub(super) fn refresh(&mut self) {
         if !self.can_navigate() {
             return;
         }
-        self.catalog_loading = true;
         self.hero_gen = self.hero_gen.wrapping_add(1);
         self.jobs.hero.clear();
         self.jobs.thumbnails.clear();
@@ -307,7 +319,7 @@ impl App {
         self.focus = 0;
         self.coverage.clear();
         self.errors.clear();
-        self.busy = Some("Checking photo sources…".into());
+        self.busy = Some(Busy::Catalog);
         self.message.clear();
         let day = self.day;
         let market = REGIONS[self.region].0;
@@ -383,39 +395,34 @@ impl App {
         let mut received = false;
         while let Ok(result) = self.rx.try_recv() {
             received = true;
-            let clear_busy = !matches!(
-                &result,
-                Ok(Event::Preview(..)
+            match &result {
+                Ok(Event::Catalog(rev, _))
+                    if *rev != self.catalog_gen || !matches!(self.busy, Some(Busy::Catalog)) =>
+                {
+                    continue;
+                }
+                Ok(
+                    Event::Preview(..)
                     | Event::Hero(..)
                     | Event::Cleanup(..)
                     | Event::LocalPreview(..)
-                    | Event::Progress(..))
-            );
-            if clear_busy {
-                if let Ok(Event::Catalog(rev, _)) = &result {
-                    if *rev == self.catalog_gen {
-                        self.catalog_loading = false;
-                        self.busy = None;
-                    }
-                } else {
-                    self.busy = None;
-                    self.downloading = false;
-                }
+                    | Event::Progress(..),
+                ) => {}
+                _ => self.busy = None,
             }
             match result {
                 Err(e) => {
-                    self.downloading = false;
                     self.message = format!("{e:#}");
                 }
-                Ok(Event::Progress(s)) => self.busy = Some(s),
+                Ok(Event::Progress(s)) => {
+                    if let Some(Busy::Download(label)) = &mut self.busy {
+                        *label = s;
+                    }
+                }
                 Ok(Event::Message(s)) => {
-                    self.downloading = false;
                     self.message = s;
                 }
-                Ok(Event::Catalog(rev, c)) => {
-                    if rev != self.catalog_gen {
-                        continue;
-                    }
+                Ok(Event::Catalog(_, c)) => {
                     let c = match c {
                         Ok(c) => c,
                         Err(e) => {
@@ -591,12 +598,16 @@ impl App {
                 }
                 let result = bing::preview_bytes(&http, &photos[i]).and_then(|bytes| {
                     ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-                    let img = image::load_from_memory(&bytes)?;
-                    let thumb = img.thumbnail(THUMB_MAX_W, THUMB_MAX_H).into_rgba8();
-                    let hero = if i == focus {
-                        Some(img.thumbnail(HERO_MAX_W, HERO_MAX_H).into_rgba8())
+                    let (thumb, hero) = if i == focus {
+                        let hero = bing::decode_scaled(&bytes, HERO_MAX_W, HERO_MAX_H)?;
+                        let thumb = image::imageops::thumbnail(
+                            &hero,
+                            (hero.width() * THUMB_MAX_H / hero.height()).clamp(1, THUMB_MAX_W),
+                            (hero.height() * THUMB_MAX_W / hero.width()).clamp(1, THUMB_MAX_H),
+                        );
+                        (thumb, Some(hero))
                     } else {
-                        None
+                        (bing::decode_scaled(&bytes, THUMB_MAX_W, THUMB_MAX_H)?, None)
                     };
                     Ok((thumb, hero, bytes))
                 });
@@ -645,9 +656,8 @@ impl App {
         let regional = self.region != 0;
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = stop.clone();
-        self.downloading = true;
         self.remember();
-        self.busy = Some(format!("Downloading 0 / {total}…"));
+        self.busy = Some(Busy::Download(format!("Downloading 0 / {total}…")));
         self.message.clear();
         let http = self.http.clone();
         let tx = self.tx.clone();
@@ -1018,7 +1028,7 @@ impl egui_software_backend::App for App {
                     Page::Daily => self.daily(ui),
                     Page::System => self.system(ui),
                 });
-                let status = self.busy.as_deref().unwrap_or(if self.message.is_empty() {
+                let status = self.busy.as_ref().map(Busy::label).unwrap_or(if self.message.is_empty() {
                     match self.tab {
                         Page::Daily => "Changes take effect when you save.",
                         Page::Browse => {
@@ -1068,7 +1078,7 @@ mod tests {
     fn progress_cancel_and_stale_failure_do_not_unlock_navigation() {
         let mut app = app();
         app.catalog_gen = 3;
-        app.downloading = true;
+        app.busy = Some(Busy::Download(String::new()));
         for step in 0..=3 {
             app.tx
                 .send(Ok(Event::Progress(format!("Downloading {step} / 3…"))))
@@ -1089,10 +1099,18 @@ mod tests {
         app.tx.send(Ok(Event::Message("Cancelled".into()))).unwrap();
         app.receive();
         assert!(app.can_navigate());
-        app.busy = Some("Choosing folder…".into());
+        app.task("Choosing folder…", || Ok(Event::Message("Done".into())));
+        app.refresh();
+        assert_eq!(app.catalog_gen, 3);
         assert!(!app.can_navigate());
-        app.catalog_loading = true;
+        let result = app
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        app.tx.send(result).unwrap();
+        app.receive();
         assert!(app.can_navigate());
+        assert_eq!(app.message, "Done");
     }
 
     #[test]
