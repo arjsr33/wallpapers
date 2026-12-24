@@ -8,6 +8,17 @@ if [[ "${2:-}" == "--linux-only" ]]; then
 fi
 version="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
 test -n "$version"
+glibc=2.35
+check_abi() {
+    local required
+    required="$(LC_ALL=C readelf -W --version-info "$1" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n1)"
+    echo "$1 requires $required"
+    dpkg --compare-versions "${required#GLIBC_}" le "$glibc" || {
+        echo "Build on Ubuntu 22.04 or with a glibc $glibc sysroot." >&2
+        exit 1
+    }
+}
+check_abi "$build/publish-linux-x64/Wallpapers"
 out_dir="${WALLPAPERS_DIST_DIR:-dist}"
 mkdir -p "$out_dir"
 if [[ "$linux_only" == false ]]; then
@@ -47,7 +58,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Wallpapers <164520688+arjsr33@users.noreply.github.com>
 Homepage: https://github.com/arjsr33/wallpapers
-Depends: libc6 (>= 2.35), libgcc-s1, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxrandr2, libxi6, xdg-utils
+Depends: libc6 (>= $glibc), libgcc-s1, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxrandr2, libxi6, xdg-utils
 Recommends: systemd, zenity | kdialog, x11-xserver-utils, libwayland-client0, libglib2.0-bin
 Description: Browse and download daily photos from multiple sources
  Select a day, browse landscapes, wildlife, cities, art and astronomy,
@@ -55,6 +66,14 @@ Description: Browse and download daily photos from multiple sources
 EOF
 deb="wallpapers_${version}_amd64.deb"
 dpkg-deb --build --root-owner-group -Zgzip -z3 "$pkg" "$out_dir/$deb"
+mkdir "$stage/check"
+tar -C "$stage/check" -xzf "$out_dir/$portable"
+dpkg-deb -x "$out_dir/$deb" "$stage/check"
+for exe in "$stage/check/$folder/Wallpapers" "$stage/check/usr/bin/wallpapers"; do
+    cmp "$build/publish-linux-x64/Wallpapers" "$exe"
+    check_abi "$exe"
+    [[ "$("$exe" --version)" == "$version" ]]
+done
 if [[ "$linux_only" == false ]]; then
     (cd "$out_dir" && sha256sum Wallpapers.exe "$portable" "$deb" > SHA256SUMS)
 else

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
   pull_request:
 
 permissions:
@@ -16,8 +16,14 @@ jobs:
   linux:
     name: Linux (fmt, clippy, test, package)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    container: ubuntu:22.04
+    timeout-minutes: 40
     steps:
+      - name: Install build dependencies on the supported glibc baseline
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential curl git ca-certificates pkg-config libxkbcommon0 libx11-6 libxcb1 libwayland-client0
+          ldd --version
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -51,7 +57,7 @@ jobs:
   windows:
     name: Windows (check, test, build)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust toolchain
@@ -66,6 +72,24 @@ jobs:
         run: cargo test --locked --release
       - name: Build Windows executable
         run: cargo build --locked --release
+      - name: Verify the embedded icon and run the packaged application
+        shell: pwsh
+        run: |
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Resources {
+              [DllImport("kernel32", CharSet=CharSet.Unicode)]
+              public static extern IntPtr LoadLibraryEx(string name, IntPtr file, uint flags);
+              [DllImport("kernel32", CharSet=CharSet.Unicode)]
+              public static extern IntPtr FindResource(IntPtr module, IntPtr name, IntPtr type);
+          }
+          '@
+          $exe = (Resolve-Path target/release/wallpapers.exe).Path
+          $module = [Resources]::LoadLibraryEx($exe, 0, 2)
+          if (!$module -or ![Resources]::FindResource($module, 1, 14)) { throw 'Missing RT_GROUP_ICON' }
+          $p = Start-Process $exe -ArgumentList '--version' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Executable smoke test failed' }
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
