@@ -319,8 +319,10 @@ fn daily_categories_and_provider_filters_compose() {
     assert!(Feeds::category_list("art,").is_err());
     assert!(Feeds::parse("all,invalid").is_err());
     assert!(Feeds::category_list("space").is_err());
-    let mut plan = Plan::default();
-    plan.feeds = wildlife;
+    let plan = Plan {
+        feeds: wildlife,
+        ..Plan::default()
+    };
     let copy: Plan = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
     assert!(!copy.enabled);
     assert_eq!(copy.feeds, wildlife);
@@ -336,4 +338,196 @@ fn category_picks_have_distinct_ids_in_the_library() {
         assert!(keys.insert(providers::photo_key(&id)));
         assert_ne!(p.id(today().pred_opt().unwrap()), id);
     }
+}
+
+#[test]
+fn provider_editorial_vs_collection_classification() {
+    use providers::Provider;
+    let editorial: Vec<_> = Provider::ALL
+        .iter()
+        .copied()
+        .filter(|p| p.is_editorial())
+        .collect();
+    let collection: Vec<_> = Provider::ALL
+        .iter()
+        .copied()
+        .filter(|p| !p.is_editorial())
+        .collect();
+    assert_eq!(editorial.len(), 7);
+    assert_eq!(collection.len(), 7);
+    assert!(Provider::Bing.is_editorial());
+    assert!(Provider::OpenArt.is_editorial());
+    assert!(!Provider::OvNature.is_editorial());
+    assert!(!Provider::Met.is_editorial());
+    assert!(!Provider::Cleveland.is_editorial());
+    assert!(!Provider::Library.is_editorial());
+    assert!(!Provider::Inaturalist.is_editorial());
+}
+
+#[test]
+fn preferences_backward_compatibility_and_resolution_normalization() {
+    let legacy: Preferences =
+        serde_json::from_str(r#"{"Resolution":"1080p","SaveMetadata":true}"#).unwrap();
+    assert_eq!(legacy.theme, Theme::Dark);
+    assert!(!legacy.grid_view);
+    assert!(!legacy.include_subfolders);
+    assert!(legacy.save_metadata);
+    assert_eq!(
+        bing::normalize(&legacy.resolution.to_lowercase()),
+        "1920x1080"
+    );
+    assert_eq!(bing::normalize("uhd"), "4k");
+}
+
+#[test]
+fn cleanup_preview_and_hardened_safety_checks() {
+    let d = tempfile::tempdir().unwrap();
+    let missing_dir = d.path().join("unmounted");
+    let p = Plan {
+        folder: d.path().to_path_buf(),
+        delete_after_days: Some(1),
+        ..Default::default()
+    };
+    let ok_file = d.path().join("2026-12-01_NASA-20261201_Original.jpg");
+    let fav_by_id = d.path().join("custom-name-favorite.jpg");
+    let bad_hash = d.path().join("2026-12-01_BadHash_UHD.jpg");
+    let edited = d.path().join("2026-12-01_Edited_UHD.jpg");
+    let mut r_ok = owned(&ok_file);
+    r_ok.id = "NASA-20261201".into();
+    let mut r_fav = owned(&fav_by_id);
+    r_fav.id = "Met-20261201".into();
+    let mut r_bad_hash = owned(&bad_hash);
+    r_bad_hash.hash = "short".into();
+    let r_edited = owned(&edited);
+    // Edit file content after recording ownership.
+    fs::write(&edited, b"user-modified-bytes").unwrap();
+
+    let mut ledger = Ledger {
+        records: vec![r_ok, r_fav, r_bad_hash, r_edited],
+    };
+    #[cfg(unix)]
+    {
+        let target = d.path().join("real.jpg");
+        let link = d.path().join("2026-12-01_Link_UHD.jpg");
+        fs::write(&target, b"real-photo").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        ledger.records.push(Record {
+            path: link,
+            saved: now() - 86401,
+            owned: true,
+            day: today(),
+            modified: stamp(&target) as u64,
+            hash: digest(&target).unwrap(),
+            ..Default::default()
+        });
+    }
+    let mut picks = Picks::default();
+    picks.favorites.insert(providers::photo_key("Met-20261201"));
+
+    // Preview is strictly read-only and matches only the single safe candidate.
+    let preview = ledger.eligible_for_expiry(&p, &picks);
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0].0, ok_file);
+    assert!(ok_file.exists());
+
+    // When the folder is temporarily missing/unmounted, ownership must NOT be dropped.
+    let missing_plan = Plan {
+        folder: missing_dir,
+        ..p.clone()
+    };
+    assert_eq!(ledger.expire(&missing_plan, &picks, &|| true).unwrap(), 0);
+    assert!(ledger.records[0].owned);
+
+    // Real cleanup deletes ONLY ok_file and preserves all protected records.
+    assert_eq!(ledger.expire(&p, &picks, &|| true).unwrap(), 1);
+    assert!(!ok_file.exists());
+    assert!(fav_by_id.exists());
+    assert!(bad_hash.exists());
+    assert!(edited.exists());
+    #[cfg(unix)]
+    assert!(d.path().join("real.jpg").exists());
+}
+
+#[test]
+fn subfolder_scan_is_opt_in_and_skips_hidden_dirs() {
+    let d = tempfile::tempdir().unwrap();
+    let root_img = d.path().join("2026-12-20_root.jpg");
+    let sub_dir = d.path().join("nature");
+    let hidden_dir = d.path().join(".hidden");
+    fs::create_dir_all(&sub_dir).unwrap();
+    fs::create_dir_all(&hidden_dir).unwrap();
+    fs::write(&root_img, b"img").unwrap();
+    fs::write(sub_dir.join("2026-12-21_sub.jpg"), b"img").unwrap();
+    fs::write(hidden_dir.join("2026-12-22_secret.jpg"), b"img").unwrap();
+
+    assert_eq!(scan(d.path()).unwrap().len(), 1);
+    assert_eq!(scan_opts(d.path(), true).unwrap().len(), 2);
+}
+
+#[test]
+fn mixed_resolution_size_report_explains_non_4k_photos() {
+    let photos = vec![
+        bing::Photo {
+            provider: providers::Provider::Wikimedia,
+            page: String::new(),
+            dimensions: Some((4096, 2304)),
+            day: today(),
+            id: "Wikimedia-20261224".into(),
+            title: "4K Mountain".into(),
+            credit: "Artist".into(),
+            regions: vec![],
+            assets: vec!["https://upload.wikimedia.org/a.jpg".into()],
+        },
+        bing::Photo {
+            provider: providers::Provider::Inaturalist,
+            page: String::new(),
+            dimensions: Some((2048, 1365)),
+            day: today(),
+            id: "iNaturalist-20261224".into(),
+            title: "Small Bird".into(),
+            credit: "Observer".into(),
+            regions: vec![],
+            assets: vec!["https://inaturalist-open-data.s3.amazonaws.com/b.jpg".into()],
+        },
+    ];
+    let report = bing::analyze_sizes(&bing::client(), &photos);
+    assert_eq!(report.total, 2);
+    assert_eq!(report.qualified_4k, 1);
+    assert_eq!(report.excluded_4k.len(), 1);
+    assert!(report.excluded_4k[0].0 == "Small Bird");
+    assert!(report.excluded_4k[0].1.contains("2048 × 1365"));
+    assert!(report.options.contains(&"highest".to_string()));
+    assert!(!report.options.contains(&"4k".to_string()));
+}
+
+#[test]
+fn security_controls_block_non_https_and_bad_links() {
+    assert!(platform::open_page("http://example.com").is_err());
+    assert!(platform::open_page("file:///etc/passwd").is_err());
+    assert!(platform::open_page("https://user:pass@example.com/").is_err());
+    assert!(platform::open_page("https://example.com/\nfoo").is_err());
+    assert!(
+        bing::get_retry(
+            &bing::client(),
+            "http://example.com/photo.jpg",
+            std::time::Duration::from_secs(2),
+            &[]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn library_key_handles_locales_and_unicode_safely() {
+    assert_eq!(
+        key(Path::new("2026-12-24_en-US_Mountain_UHD.jpg")),
+        "bing:Mountain"
+    );
+    assert_eq!(
+        key(Path::new("2026-12-24_fil-PH_Island_1920x1080.jpg")),
+        "bing:Island"
+    );
+    assert_eq!(key(Path::new("2026-12-24_日本語_UHD.jpg")), "bing:日本語");
+    let d = tempfile::tempdir().unwrap();
+    assert!(platform::free_space(d.path()).is_some_and(|b| b > 0));
 }
